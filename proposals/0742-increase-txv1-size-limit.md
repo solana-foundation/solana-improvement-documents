@@ -72,6 +72,10 @@ Wallets, SDKs, and transaction relays can support larger v1 transactions by
 updating their size checks and buffers. Applications can send transactions
 above 4096 bytes once the feature is active on the target cluster.
 
+RPC providers must accept larger v1 transactions in `sendTransaction` and
+`simulateTransaction` requests and serve them in read responses such as
+`getTransaction` and `getBlock`.
+
 ## Security Considerations
 
 A fully buffered v1 transaction can consume twice as many payload bytes at
