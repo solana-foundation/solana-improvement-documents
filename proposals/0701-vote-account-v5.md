@@ -223,7 +223,7 @@ If no more changes are made, the array stays the same in future epochs.
 
 ### Conversion from Vote Account v4
 
-Vote Account v4 state can be convert to the new Vote Account v5 state using
+Vote Account v4 state can be converted to the new Vote Account v5 state using
 the conversion function below for each field, where `E` is the current epoch:
 
 | Field | Value |
