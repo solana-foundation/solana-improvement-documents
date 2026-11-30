@@ -23,6 +23,9 @@ transaction. V1 encodes each account address inline as 32 bytes, so 128
 addresses alone consume the entire 4096-byte limit.
 The increase to the account-lock limit is proposed in a separate SIMD.
 
+A 6 KiB limit would likely suffice for the 128-account use case. Contributors
+agreed on 8192 bytes for the next increase to keep the limit a power of two.
+
 ## New Terminology
 
 None.
