@@ -55,7 +55,9 @@ This proposal stores the location in Vote Account v5, defined by
 [SIMD-0701] as the successor of [SIMD-0185] (Vote Account v4).
 [SIMD-0701] also defines how a Vote Account v4 is converted to Vote
 Account v5, and the upgrade of the Stake program when
-`validator_location_registration` activates. Vote Account v5 has no
+`validator_location_registration` activates. [SIMD-0701] has no feature
+gate of its own: `UpdateLocation` is the only instruction that converts
+a vote account to Vote Account v5. Vote Account v5 has no
 tower vote state, so this proposal requires the Alpenglow migration
 ([SIMD-0384]) to have succeeded.
 `enforce_validator_location_registration` filters the active validator
@@ -187,7 +189,8 @@ UpdateLocation { x: i32, y: i32, z: i32 }   // ECEF meters
   the validity check above; a vote account therefore never holds an
   invalid location.
 - The coordinates are stored in the `location` field of a Vote Account
-  v5, defined in [SIMD-0701]. Older vote account versions have no
+  v5, defined in [SIMD-0701], as `x`, `y`, `z` in that order, each an
+  `i32` in little-endian byte order. Older vote account versions have no
   location, and are treated as not having a registered location.
   Since the origin fails the validity check, (0, 0, 0) can never be a
   valid registration, and
@@ -277,9 +280,9 @@ location changes. The usual compute budget applies.
 
 When `enforce_validator_location_registration` is active, a vote account
 is admitted to the active validator set ([SIMD-0357]) only if, besides the
-existing rules, it is a Vote Account v5 that deserializes. Deserialization
-checks the location ([SIMD-0701]), so every admitted account has a valid
-location.
+existing rules, it is a Vote Account v5 whose `location` is not all zero.
+Only `UpdateLocation` writes `location`, and it only writes valid
+locations, so every admitted account has a valid location.
 
 - An excluded account is treated as unstaked: it gets no leader windows,
   its votes don't count, and its stake doesn't count towards consensus or
