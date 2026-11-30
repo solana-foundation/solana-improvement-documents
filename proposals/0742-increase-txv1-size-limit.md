@@ -6,7 +6,7 @@ authors:
 category: Standard
 type: Core
 status: Draft
-created: 2026-02-07
+created: 2026-11-30
 feature: (fill in with feature key and github tracking issues once accepted)
 extends: SIMD-0385
 ---
