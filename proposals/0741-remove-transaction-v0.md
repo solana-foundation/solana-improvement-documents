@@ -12,8 +12,8 @@ feature: (fill in with feature key and github tracking issues once accepted)
 
 ## Summary
 
-This proposal removes Transaction V0, the first versioned transaction format,
-introduced to provide Address Lookup Tables (ALTs).
+This proposal removes Transaction V0, introduced to provide Address Lookup
+Tables (ALTs).
 
 ## Motivation
 
@@ -83,19 +83,21 @@ after all declared signatures is `0x80`.
 
 ## Detailed Design
 
-Any V0 Transaction as defined above MUST be rejected. Leaders MUST NOT commit
-such a transaction to chain. Replayers MUST reject any block that contains such
-a transaction. Leaders SHOULD filter such transactions out immediately at
-ingress to avoid any unnecessary work. RPC nodes SHOULD reject V0 transactions
-for calls such as `getFeeForMessage`.
+Once the feature is active for the block being produced/replayed , any V0
+Transaction as defined above MUST be rejected. Leaders MUST NOT commit such a
+transaction to chain. Replayers MUST reject any block that contains such a
+transaction. Leaders SHOULD filter such transactions out immediately at ingress
+to avoid any unnecessary work. RPC nodes SHOULD reject V0 transactions for calls
+such as `getFeeForMessage`.
 
-The most parsimonious implementation is to invert the Transaction V1 activation:
-filter out V0 transactions on ingress before SigVerify, and return an error for
-V0 transactions before the consensus-relevant runtime transaction checks. Except
-we do this when the gate is on, whereas V1 did it when its gate was off.
+The simplest implementation is to invert the Transaction V1 activation: filter
+out V0 transactions on ingress before SigVerify, and return an error for V0
+transactions before the consensus-relevant runtime transaction checks. Except we
+do this when the gate is on, whereas V1 did it when its gate was off.
 
-After activation, all code for processing V0 transactions becomes dead and can
-be removed without impact.
+After activation, code for handling V0 transactions in block production and
+replay for live validators becomes dead and can be removed without impact on
+consensus.
 
 ### Edge Cases
 
@@ -116,7 +118,7 @@ Which validator components are affected by this change?
 
 | Validator Component             | Impact                              |
 |---------------------------------|-------------------------------------|
-| Transaction Execution (Runtime) | V0 transactions are rejected by consensus |
+| Transaction Execution (Runtime) | Blocks with V0 transactions are rejected |
 | Virtual Machine                 | None                                |
 | Block Packing                   | Leader should reject V0 transactions |
 | Consensus                       | None                                |
