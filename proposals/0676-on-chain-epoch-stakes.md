@@ -45,6 +45,12 @@ wire format requires a coordinated format change and is not required here.
 
 Both features **MUST** be active before this proposal activates.
 
+The cluster's `EpochSchedule` **MUST** have `leader_schedule_slot_offset` equal
+to `slots_per_epoch`. This is an activation prerequisite, including when the
+feature is enabled at genesis. Warmup epochs retain their existing one-epoch
+lookahead. Other offsets can capture consensus inputs between boundaries and
+require a separately specified publication mapping.
+
 The location field uses the encoding in the proposed [SIMD-0674]. That feature
 is not an activation prerequisite. Vote states without a location use the
 absent value defined below.
@@ -80,6 +86,13 @@ subsequently increase delegated balances.
 
 The key is the snapshot epoch. The stake set and BLS signer indices in
 `epoch_stakes(E)` apply to consensus in `E + 1`.
+
+This follows the boundary admission rule in [SIMD-0357]. The published vote
+addresses, identities, and delegated stakes **MUST** match the inputs selected
+for the leader schedule in `E + 1`. Exclusion from the BLS signer set does not
+exclude an admitted vote account from schedule derivation. Publication
+**MUST NOT** change when consensus inputs are captured or reinterpret an
+already captured entry as an input for a different epoch.
 
 For the same vote-account incarnation present in consecutive snapshots, let
 `lamports(E)` be its `accumulated_lamports` in `epoch_stakes(E)`. When both
@@ -275,7 +288,15 @@ to a retained account can increase its balance without changing the snapshot.
 ### Activation, Retention, and Closure
 
 Activation **MUST** occur at an epoch boundary with [SIMD-0326] and [SIMD-0357]
-active. The signer index and entry-count bound depend on those proposals.
+active and the schedule-offset prerequisite above satisfied. The signer index
+and entry-count bound depend on those proposals.
+
+Genesis and activation tooling **MUST** reject enabling this feature with an
+incompatible schedule offset. Clients **MUST** also check this prerequisite
+before publication and when restoring a snapshot with the feature active.
+An incompatible active state **MUST** be rejected explicitly. Do not change
+the genesis schedule, substitute consensus inputs, or skip required publication
+to accommodate it.
 
 Eight snapshots cover the [requested minimum of five epochs] for on-chain
 delegation scoring and leave room for delayed reads. At the 2,000-entry limit,
@@ -372,6 +393,34 @@ vote-account closure or recreation, and active partitioned rewards. A later
 snapshot-format change can then remove the redundant wire fields without
 changing this account layout or reward semantics.
 
+### Leader Schedule Availability
+
+Publishing these accounts does not by itself authorize retiring existing
+schedule-query RPCs. For each supported configuration, a replacement must
+preserve the available current, future, and historical schedules, their
+commitment and context rules, and their null or error behavior when inputs are
+unavailable. It must remain usable after restart without relying on the retired
+endpoints.
+
+Bootstrap from published accounts, exact retained legacy epoch-stakes entries,
+or schedules derived from those entries. During activation epoch `A`, the
+current schedule still requires legacy inputs because `epoch_stakes(A)` serves
+`A + 1`. At genesis, use the existing genesis inputs for epoch zero. There is
+no snapshot epoch -1, and `epoch_stakes(0)` must not be treated as epoch zero's
+input. Retain a recovery source for any required inputs not yet published or
+no longer retained on chain.
+
+The eight-account window does not limit an external schedule cache or archive.
+Keep cached schedules through transient read failures for the slots to which
+they apply. Missing inputs must not be replaced with live vote state, another
+epoch's stakes, or an empty set. An archive cannot supply a snapshot that was
+never published, so required legacy inputs must remain recoverable separately.
+
+Configurations with other schedule offsets retain their existing behavior
+with this feature inactive. They require an equivalent source of their exact
+consensus inputs before retiring schedule-query RPCs. This proposal does not
+provide that source for them.
+
 ## Alternatives Considered
 
 ### Sysvars
@@ -410,7 +459,8 @@ existing interfaces, including Geyser.
 
 Validators publish one account per epoch and close expired accounts. The
 2,000-entry limit and eight-epoch window bound live data at about 4.03 MiB.
-Existing RPC methods and validator configuration remain unchanged.
+Existing RPC methods remain unchanged. Activation requires the one-epoch
+schedule offset specified above.
 
 Programs can read the accounts directly. Indexers can use `accountSubscribe`,
 `programSubscribe`, or Geyser account notifications and archive snapshots before
@@ -445,6 +495,8 @@ It changes no existing account layout, sysvar, RPC method, or reward rule.
 All validators must implement publication, funding, closure, and the
 snapshot-loading transition before the feature activates. Older snapshots
 remain loadable through the legacy path when they predate activation.
+The schedule-offset restriction applies to this feature only. It does not
+prohibit loading custom-offset ledgers with the feature inactive.
 
 [SIMD-0180]: ./0180-vote-account-leader-schedule.md
 [SIMD-0185]: ./0185-vote-account-v4.md
