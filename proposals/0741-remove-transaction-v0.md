@@ -163,6 +163,12 @@ users of V0 transactions, since routine operations never required so many
 addresses. Our own CLI tools always produced only Legacy transactions until they
 started moving to V1.
 
+V0 Transactions using ALTs which migrate to V1 will require more shreds due to
+more addresses being present on the transaction. This is an acceptable tradeoff,
+and only indirectly a consequence of this proposal: dApps are free to (and
+incentivized to, after the lock limit increases) migrate to V1 regardless of V0
+removal.
+
 ## Security Considerations
 
 None, but as noted above care must be taken with post-activation code removal as
