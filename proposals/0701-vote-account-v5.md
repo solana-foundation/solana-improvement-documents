@@ -23,7 +23,7 @@ debt from Vote Account v4.
 
 Differences from Vote Account v4:
 
-1. New mandatory `location` field, for [SIMD-0674].
+1. New `location` field described in more detail in [SIMD-0674].
 2. `bls_pubkey_compressed` is now mandatory.
 3. Replaces the `votes` array with a single optional `latest_vote`.
 4. Replaces each commission rate with a commission schedule.
@@ -58,9 +58,6 @@ There are several reasons to make these changes.
   state that the inflation rewards are calculated from.
 - [SIMD-0384] Alpenglow changes the meaning of `votes` and
   `epoch_credits` and requires `bls_pubkey_compressed` to be set.
-- [SIMD-0674] Validator Location Registration defines the semantics of
-  the location field and introduces the instruction which converts a
-  Vote Account v4 into a Vote Account v5.
 
 [SIMD-0123]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0123-block-revenue-distribution.md
 [SIMD-0185]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0185-vote-account-v4.md
@@ -68,9 +65,7 @@ There are several reasons to make these changes.
 [SIMD-0249]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0249-delay-commission-updates.md
 [SIMD-0291]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0291-commission-rate-in-basis-points.md
 [SIMD-0384]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0384-alpenglow-migration.md
-[SIMD-0387]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0387-bls-pubkey-management-in-vote-account.md
 [SIMD-0674]: https://github.com/solana-foundation/solana-improvement-documents/pull/674
-[SIMD-0464]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0464-vote-account-initialize-v2.md
 
 ## New Terminology
 
@@ -89,7 +84,7 @@ The new Vote Account v5 state layout:
 | 36 | 32 | authorized_withdrawer | `Pubkey` |
 | 68 | 32 | inflation_rewards_collector | `Pubkey` |
 | 100 | 32 | block_revenue_collector | `Pubkey` |
-| 132 | 12 | location | `x: i32, y: i32, z: i32` |
+| 132 | 12 | location | `[u8; 12]`, all zero |
 | 144 | 8 | pending_delegator_rewards | `u64` |
 | 152 | 4 | inflation_rewards_commission_bps_len | `u32`, 1 to 4 |
 | 156 | 4 | block_revenue_commission_bps_len | `u32`, 1 to 4 |
@@ -116,7 +111,8 @@ all `u64` and `i64`'s at a multiple of 8 bytes and all `u32` and
 
 ### New Fields
 
-- `location` - the validator's location. See [SIMD-0674].
+- `location` - the validator's location. This field is not set in this SIMD,
+   but will be updated in [SIMD-0674].
 - `inflation_rewards_commission_bps_len`,
   `inflation_rewards_commission_bps_epochs` and
   `inflation_rewards_commission_bps` replace the Vote Account v4
@@ -170,7 +166,7 @@ A Vote Account v5 MUST fail to deserialize unless all of following are
 true:
 
 - The account data length is exactly 951 bytes.
-- `location` is valid as defined in [SIMD-0674].
+- `location` is all zero.
 - The inflation rewards commission rate fields hold 1 to 4 commission
   rate changes.
 - The block revenue commission rate fields hold 1 to 4 commission
@@ -227,24 +223,14 @@ If no more changes are made, the array stays the same in future epochs.
 
 ### Conversion from Vote Account v4
 
-Conversion from Vote Account v4 to Vote Account v5 only happens with
-the `UpdateLocation` Vote program instruction introduced
-in [SIMD-0674]. This is because `location` is a mandatory Vote Account v5
-field. Therefore SIMD does not have a feature gate of its own, and does
-not change any on-chain logic before the [SIMD-0674] feature gate
-is activated. This SIMD simply to describes the format, semantics of
-the fields and conversion from Vote Account v4 to Vote Account v5, to
-avoid bloating [SIMD-0674].
-
-The `UpdateLocation` instruction converts the Vote Account v4 state to
-the new Vote Account v5 state using the conversion function below for
-each field, where `E` is the current epoch:
+Vote Account v4 state can be converted to the new Vote Account v5 state using
+the conversion function below for each field, where `E` is the current epoch:
 
 | Field | Value |
 |-------|-------|
 | node_pubkey … block_revenue_collector | copied |
 | pending_delegator_rewards | copied |
-| location | the location from the `UpdateLocation` instruction |
+| location | all zero |
 | inflation rewards commission | one entry: `(E + 2, rate)` |
 | block revenue commission | one entry: `(E + 2, rate)` |
 | bls_pubkey_compressed | copied |
@@ -262,15 +248,14 @@ rates for epochs `E` and `E + 1` are not stored in the vote account.
 Rewards for those epochs use the rates the runtime saved at the earlier
 epoch boundaries, as they do today.
 
-`UpdateLocation` MUST only convert a 3762-byte Vote Account v4, and
-MUST then shrink it to 951 bytes. The account keeps its lamports.
+Conversion MUST only convert a 3762-byte Vote Account v4, and MUST then
+shrink it to 951 bytes. The account keeps its lamports.
 
-The `UpdateLocation` instruction MUST fail with `InvalidAccountData` if
-the Vote Account v4 has no BLS key. Note that this means that
-conversion from vote account versions older than v4 will fail, because
-they do not have a BLS key set. So older vote accounts must first be
-converted to Vote Account v4, and set a valid BLS key, before they can
-be converted to Vote Account v5.
+Conversion MUST fail with `InvalidAccountData` if the Vote Account v4 has
+no BLS key. Note that this means that conversion from vote account versions
+older than v4 will fail, because they do not have a BLS key set. So older
+vote accounts must first be converted to Vote Account v4, and set a valid
+BLS key, before they can be converted to Vote Account v5.
 
 An account can be converted before it has voted in Alpenglow. Its
 `latest_vote`, `root_slot` and `last_timestamp` then still hold its old
@@ -313,27 +298,11 @@ actually used by the runtime are:
 The array does not show that 500 was used in epoch 100, or that 700 is
 already used in epoch 101.
 
-### Creating a Vote Account v5
-
-There is no instruction that creates a Vote Account v5 directly. To
-create one:
-
-1. Create a Vote Account v4 with `InitializeAccount`.
-2. Set the BLS key as described in [SIMD-0387].
-3. Call `UpdateLocation` as described in [SIMD-0674], to convert it to
-   a Vote Account v5.
-
-A future SIMD could add an instruction that creates a Vote Account v5
-in one step, similar to [SIMD-0464].
-
 ### Vote Program Changes
 
 All Vote program instructions MUST support Vote Account v5. The
 semantics of some instructions MUST change:
 
-- `UpdateLocation` is the new instruction described in [SIMD-0674], and
-  is the only instruction which can convert an account to Vote Account
-  v5, as described in [Conversion from Vote Account v4](#conversion-from-vote-account-v4).
 - `Authorize`, `AuthorizeChecked`, `AuthorizeWithSeed` and
   `AuthorizeCheckedWithSeed` MUST fail with `InvalidInstructionData`
   if, after purging, adding an authorized voter would exceed
