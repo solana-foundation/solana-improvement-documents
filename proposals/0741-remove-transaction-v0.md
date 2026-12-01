@@ -83,7 +83,7 @@ after all declared signatures is `0x80`.
 
 ## Detailed Design
 
-Once the feature is active for the block being produced/replayed , any V0
+Once the feature is active for the block being produced/replayed, any V0
 Transaction as defined above MUST be rejected. Leaders MUST NOT commit such a
 transaction to chain. Replayers MUST reject any block that contains such a
 transaction. Leaders SHOULD filter such transactions out immediately at ingress
