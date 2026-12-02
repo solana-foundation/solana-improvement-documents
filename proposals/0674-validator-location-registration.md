@@ -488,6 +488,6 @@ length) and on Vote Account v5, with fewer than two accounts, with the
 authorized voter signing at an account index other than 1, with each
 error in the step list, with trailing instruction data, and checking
 that the authorized-voter purge is persisted, including on an account
-that was already Vote Account v5. A local cluster ledger will activate both gates and show
-the active validator set before and after
+that was already Vote Account v5. A local cluster ledger will activate
+both gates and show the active validator set before and after
 `enforce_validator_location_registration`.
