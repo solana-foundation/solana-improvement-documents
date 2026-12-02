@@ -183,8 +183,8 @@ syntax, serialized like the existing variants):
 UpdateLocation { x: i32, y: i32, z: i32 }   // ECEF meters
 ```
 
-- The instruction MUST be signed by the vote account's authorized
-  voter (vote authority).
+- The vote account's authorized voter for the current epoch MUST be a
+  signer of the instruction.
 - The runtime MUST fail the instruction unless the coordinates pass
   the validity check above; a vote account therefore never holds an
   invalid location.
@@ -233,13 +233,13 @@ Instruction data (16 bytes):
 
 Accounts:
   0 [writable]  vote account
-  1 [signer]    vote authority
+  1 [signer]    authorized voter
 ```
 
-Errors:
-
-- vote account not owned by the vote program: `InvalidAccountOwner`
-- account 1 is not the vote authority: `MissingRequiredSignature`
+As with the other Vote program instructions, the authorized voter is
+conventionally passed as account 1, but the signature check does not
+depend on its account index: the authorized voter only has to be a
+signer of the instruction.
 
 Trailing bytes after the 16 bytes above are ignored, as for every other
 vote instruction.
@@ -253,40 +253,48 @@ account is not modified.
 2. Decode the instruction data, and check that
    `validator_location_registration` is active. Error:
    `InvalidInstructionData`.
-3. Deserialize the vote state. An uninitialized account fails. Vote
-   account versions older than v4 are converted to Vote Account v4 in
-   memory, as in [SIMD-0185]; Vote Account v4 and Vote Account v5 are
-   used as stored. Error: `InvalidAccountData`.
-4. Look up the authorized voter for the current epoch (`Clock` sysvar)
-   with the existing authorized-voter lookup, which also purges expired
-   entries. That voter MUST have signed the transaction. Error:
+3. Check that at least two accounts were provided. Error:
+   `MissingAccount`.
+4. Deserialize the vote state. An uninitialized account fails with
+   `UninitializedAccount`. The account MUST be a 3762-byte Vote Account
+   v4 or a Vote Account v5; any other version or size fails. Error:
+   `InvalidAccountData`.
+5. Look up the authorized voter for the current epoch with the existing
+   authorized-voter lookup, which also purges expired entries. That
+   voter MUST be a signer of the instruction. Error:
    `MissingRequiredSignature` (and the lookup's own errors, as today).
-5. Check that the coordinates are a valid location. Error:
+6. Check that the coordinates are a valid location. Error:
    `InvalidArgument`.
-6. If the account is not a Vote Account v5, check that the account
-   data is exactly 3762 bytes and convert it to Vote Account v5 as
+7. If the account is a Vote Account v4, convert it to Vote Account v5 as
    specified in [SIMD-0701]. The conversion fails if the account has no
    BLS key, more than 4 authorized voters or more than 64 epoch credits
    entries. Error: `InvalidAccountData`.
-7. Set `location` to the coordinates.
-8. Store the vote state through the existing `set_state` path, including
+8. Set `location` to the coordinates.
+9. Store the vote state through the existing `set_state` path, including
    its writable and ownership checks, with their errors as today.
 
 On success the account is a Vote Account v5 with the new location, and the
-purge from step 4 is saved. If it was already a Vote Account v5, only the
-location changes. The usual compute budget applies.
+purge from step 5 is saved. This holds whether or not the account was
+already a Vote Account v5, so `location` is not necessarily the only field
+that changes. The usual compute budget applies.
 
 ### Mandatory registration
 
 When `enforce_validator_location_registration` is active, a vote account
-is admitted to the active validator set ([SIMD-0357]) only if, besides the
-existing rules, it is a Vote Account v5 whose `location` is not all zero.
-Only `UpdateLocation` writes `location`, and it only writes valid
+is eligible for the active validator set ([SIMD-0357]) only if, besides
+the existing rules, it is a Vote Account v5 whose `location` is not all
+zero. Only `UpdateLocation` writes `location`, and it only writes valid
 locations, so every admitted account has a valid location.
 
-- An excluded account is treated as unstaked: it gets no leader windows,
-  its votes don't count, and its stake doesn't count towards consensus or
-  the total stake.
+Vote accounts that fail this rule MUST be filtered out before any other
+active validator set accounting:
+
+- They are removed before the top 2000 vote accounts by stake are
+  selected, so they do not count towards the 2000.
+- They are not eligible for, and are not charged, the VAT burn.
+- They are treated as unstaked: they get no leader windows, their votes
+  don't count, and their stake doesn't count towards consensus or the
+  total stake.
 - The rule applies from the set computed at the boundary where the
   feature activates. Earlier sets are not recomputed.
 - Snapshots store the filtered sets with the vote account state they came
@@ -307,12 +315,13 @@ Differences MUST be computed in i64 before squaring. The maximum
 possible value is the squared diameter, about 1.63 * 10^14 < 2^48, so
 all intermediate sums and `dist2` fit u64.
 
-The chord is strictly monotone in the great-circle angle between two
-surface points. Therefore comparing `dist2` values yields exactly the
-same order as comparing true surface distances. The geo-aware leader
-schedule consumes distances only through comparisons, so the schedule
-computed from `dist2` is identical to one computed from exact
-great-circle distances, while requiring no square roots, no
+On a sphere, the chord is strictly monotone in the great-circle angle
+between two surface points. The Earth is an ellipsoid rather than a
+sphere, but for points on the WGS84 ellipsoid comparing `dist2` values
+still yields the same order as comparing true surface distances. The
+geo-aware leader schedule consumes distances only through comparisons,
+so the schedule computed from `dist2` is identical to one computed from
+exact surface distances, while requiring no square roots, no
 trigonometry and no floating point.
 
 ### Test vectors
@@ -393,6 +402,11 @@ Further validity check cases:
   ~200 m coordinate resolution and overflow margins tight enough to
   invite implementation bugs. 64-bit arithmetic has no overhead on
   validator hardware.
+- **Kilometers instead of meters.** Kilometer precision is enough for
+  the leader schedule and would fit each component in an `i16`.
+  However, standard geodetic-to-ECEF converters output meters, and
+  asking operators to divide by 1000 is a likely source of
+  registration errors.
 - **Sphere-only validity check (\|q - R0^2\| <= tol).** Simpler
   constant, but requires a ~+/-25 km tolerance to cover the ellipsoid's
   polar flattening, letting co-located validators disagree by up to
@@ -417,7 +431,7 @@ Registering a location converts the vote account to Vote Account v5.
   responsibility of the consuming leader schedule design.
 - **Authenticity and replay protection** come from the existing vote
   account machinery: `UpdateLocation` is an ordinary signed
-  transaction, and only the vote authority can change the stored
+  transaction, and only the authorized voter can change the stored
   location.
 - **Precision is intentionally coarse.** Meter-level coordinates
   reveal no more than existing gossip IP addresses already do; a
@@ -468,10 +482,12 @@ A series of test fixtures MUST be provided, using the
 [conformance tooling](https://github.com/anza-xyz/agave/wiki/Conformance-Tools).
 These MUST include the following scenarios and edge cases at a minimum:
 `UpdateLocation` before and after `validator_location_registration`,
-on vote accounts older than v4, on
+on uninitialized accounts, on vote accounts older than v4, on
 Vote Account v4 (with and without a BLS key, with the wrong account
-length) and on Vote Account v5, with each error in the step table, with
-trailing instruction data, and checking that the authorized-voter purge
-is persisted. A local cluster ledger will activate both gates and show
+length) and on Vote Account v5, with fewer than two accounts, with the
+authorized voter signing at an account index other than 1, with each
+error in the step list, with trailing instruction data, and checking
+that the authorized-voter purge is persisted, including on an account
+that was already Vote Account v5. A local cluster ledger will activate both gates and show
 the active validator set before and after
 `enforce_validator_location_registration`.
