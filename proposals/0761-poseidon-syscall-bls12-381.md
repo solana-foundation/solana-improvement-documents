@@ -1,5 +1,5 @@
 ---
-simd: "XXXX"
+simd: "0761"
 title: Poseidon Syscall for BLS12-381 Scalar Field
 authors:
   - Marcelo Feitoza (Cloak)
@@ -253,7 +253,7 @@ same output for every input.
 
 ### Constants
 
-The constants are in `assets/simd-XXXX/bls12381_x5_params.txt`, which is
+The constants are in `assets/simd-0761/bls12381_x5_params.txt`, which is
 normative. It has 6,654 constants in 432,622 bytes. Its SHA-256 is:
 
 ```text
@@ -300,7 +300,7 @@ when this proposal is accepted.
 
 ### Test Vectors
 
-`assets/simd-XXXX/test-vectors.json` has 96 known answers: four sets of
+`assets/simd-0761/test-vectors.json` has 96 known answers: four sets of
 inputs for each input count, in both byte orders. Its SHA-256 is:
 
 ```text
