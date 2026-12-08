@@ -104,7 +104,7 @@ coords = (x: i32, y: i32, z: i32)   // ECEF, in meters
 Coordinates are WGS84 ECEF in meters, rounded to the nearest integer,
 at ellipsoid height zero: the registered point is the point on the
 ellipsoid surface beneath the validator's machine, ignoring its
-altitude. WGS84 is defined by [NGA.STND.0036_1.0.0_WGS84][wgs84]
+altitude. WGS84 is defined by NGA.STND.0036_1.0.0_WGS84
 (Department of Defense World Geodetic System 1984); the geocentric ECEF
 frame is EPSG:4978. All ellipsoid constants in this document follow
 that standard.
@@ -118,8 +118,6 @@ absolute value of at most `6_378_138`.
 `6_378_138` is the WGS84 semi-major axis plus 1 m: no point on the
 ellipsoid has a coordinate of larger magnitude (`|x|, |y| <= a`,
 `|z| <= b < a`).
-
-[wgs84]: https://earth-info.nga.mil/php/download.php?file=coord-wgs84
 
 ### Deriving the coordinates
 
@@ -236,11 +234,6 @@ Accounts:
   1 [signer]    authorized voter
 ```
 
-As with the other Vote program instructions, the authorized voter is
-conventionally passed as account 1, but the signature check does not
-depend on its account index: the authorized voter only has to be a
-signer of the instruction.
-
 Trailing bytes after the 16 bytes above are ignored, as for every other
 vote instruction.
 
@@ -255,10 +248,9 @@ account is not modified.
    `InvalidInstructionData`.
 3. Check that at least two accounts were provided. Error:
    `MissingAccount`.
-4. Deserialize the vote state. An uninitialized account fails with
-   `UninitializedAccount`. The account MUST be a 3762-byte Vote Account
-   v4 or a Vote Account v5; any other version or size fails. Error:
-   `InvalidAccountData`.
+4. Deserialize the vote state. The account MUST be a valid 3762-byte
+   Vote Account v4 or a valid Vote Account v5; anything else fails.
+   Error: `InvalidAccountData`.
 5. Look up the authorized voter for the current epoch with the existing
    authorized-voter lookup, which also purges expired entries. That
    voter MUST be a signer of the instruction. Error:
@@ -266,9 +258,7 @@ account is not modified.
 6. Check that the coordinates are a valid location. Error:
    `InvalidArgument`.
 7. If the account is a Vote Account v4, convert it to Vote Account v5 as
-   specified in [SIMD-0701]. The conversion fails if the account has no
-   BLS key, more than 4 authorized voters or more than 64 epoch credits
-   entries. Error: `InvalidAccountData`.
+   specified in [SIMD-0701], with the errors defined there.
 8. Set `location` to the coordinates.
 9. Store the vote state through the existing `set_state` path, including
    its writable and ownership checks, with their errors as today.
@@ -484,8 +474,7 @@ These MUST include the following scenarios and edge cases at a minimum:
 `UpdateLocation` before and after `validator_location_registration`,
 on uninitialized accounts, on vote accounts older than v4, on
 Vote Account v4 (with and without a BLS key, with the wrong account
-length) and on Vote Account v5, with fewer than two accounts, with the
-authorized voter signing at an account index other than 1, with each
+length) and on Vote Account v5, with fewer than two accounts, with each
 error in the step list, with trailing instruction data, and checking
 that the authorized-voter purge is persisted, including on an account
 that was already Vote Account v5. A local cluster ledger will activate
