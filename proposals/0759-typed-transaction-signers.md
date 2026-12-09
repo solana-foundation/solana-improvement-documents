@@ -121,18 +121,20 @@ document are to be interpreted as described in [RFC
 ### Signature schemes
 
 Each signature scheme is assigned a one-byte identifier, a fixed public key
-length `PK_LEN`, a fixed signature length `SIG_LEN` and a reserved 32-byte
-scheme address `SCHEME_ID[scheme]`. Scheme addresses MUST be off-curve and
-MUST NOT be the address of any deployed program.
+length `PK_LEN` and a fixed signature length `SIG_LEN`. Ed25519 public keys
+are not carried inline, as an Ed25519 signer's address is its public key, so
+its `PK_LEN` is zero.
 
 | Scheme | Algorithm | `PK_LEN` | `SIG_LEN` |
 | --- | --- | ---: | ---: |
-| `0x00` | Ed25519 | 32 B | 64 B |
-| `0x01` | Falcon-512 (padded) | 897 B | 666 B |
-| `0x02` | ML-DSA-44 | 1,312 B | 2,420 B |
+| `0x00` | Ed25519 | 0 B | 64 B |
+| `0x01` | ML-DSA-44 | 1,312 B | 2,420 B |
 
-Each scheme other than `0x00` is activated by its own feature gate, which also
-defines its scheme address. Additional
+ML-DSA-44 signatures are verified with ML-DSA.Verify as specified in
+[FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), with an empty context
+string. Pre-hashed variants (HashML-DSA) are not supported.
+
+Each scheme other than `0x00` is activated by its own feature gate. Additional
 schemes MAY be introduced by future proposals. Stateful signature schemes,
 such as Winternitz and XMSS, are out of scope and remain at the program level.
 
@@ -142,22 +144,26 @@ For schemes other than Ed25519, the address of a typed signer is:
 
 ```rust
 create_program_address(
-    &[&sha256(public_key), &[bump]],
-    &SCHEME_ID[scheme],
+    &[b"typed-signer", &[scheme], &sha256(public_key), &[bump]],
+    &system_program::ID,
 )
 ```
 
-That is, `sha256(sha256(public_key) || bump || SCHEME_ID[scheme] ||
-"ProgramDerivedAddress")`, which MUST NOT be a valid Ed25519 curve point. The
-public key is hashed so the seed fits within the 32-byte seed length limit.
+That is, `sha256("typed-signer" || scheme || sha256(public_key) || bump ||
+system_program::ID || "ProgramDerivedAddress")`, which MUST NOT be a valid
+Ed25519 curve point. The public key is hashed so the seed fits within the
+32-byte seed length limit.
 
 This ensures that:
 
 - Addresses remain 32 bytes.
 - The address commits to its signature scheme and public key.
 - No corresponding Ed25519 private key exists.
-- No program can authorize the address via `invoke_signed`, as no program can
-  be deployed at a scheme address.
+- No program can authorize the address via `invoke_signed`, as a program can
+  only sign for addresses derived from its own program ID, and the System
+  Program does not sign for derived addresses.
+
+Ed25519 signer addresses are not derived.
 
 #### Why a bump is required
 
@@ -184,6 +190,21 @@ Signers SHOULD use the canonical bump, being the largest bump in `[0, 255]`
 that yields an off-curve address, as returned by `find_program_address`.
 Validators MUST accept any bump that yields an off-curve address matching the
 signer's address and are not required to check canonicality.
+
+#### Key derivation
+
+Wallets SHOULD derive ML-DSA-44 keys from a 32-byte secret seed as follows:
+
+```text
+xi = sha256("solana-ml-dsa-44-key-derive-v1" || seed)
+(public_key, private_key) = ML-DSA.KeyGen_internal(xi)
+```
+
+where `ML-DSA.KeyGen_internal` is Algorithm 6 of FIPS 204. Every step from
+seed to address is then a fixed, deterministic function, so should ML-DSA-44
+ever be broken, the owner of an address can prove knowledge of the seed
+behind it, for example with a STARK, without revealing the seed. This
+derivation is not enforced by validators.
 
 ### Transaction format
 
@@ -261,11 +282,55 @@ be debated further in a follow-up proposal.
 ### Transaction identifiers
 
 The first signature has historically served as a transaction's identifier.
-Typed signatures may be large and are not unique to a signature scheme, so
-transactions with bit 5 set are identified by their message hash instead. The
-message hash is already used by validators to key and deduplicate
-transactions. RPC methods that accept or return transaction signatures SHOULD
-accept and return the message hash for such transactions.
+Typed signatures may be large, and may be randomized, so a transaction can be
+signed many times over with different signatures. Transactions with bit 5 set
+are therefore identified by their message hash instead:
+
+```text
+message_hash = blake3("solana-tx-message-v1" || message)
+```
+
+where `message` is the portion of the transaction prior to the `Signatures`
+field. This is the hash validators already use to deduplicate transactions in
+the status cache, so it is unique among processed transactions and requires no
+additional computation. Like a signature, it is encoded in base58 by RPC
+methods.
+
+RPC methods that accept or return transaction signatures, such as
+`getSignatureStatuses`, `getTransaction`, `getSignaturesForAddress` and
+`sendTransaction`, MUST accept and return the message hash for transactions
+with bit 5 set. The identifiers of transactions without bit 5 set are
+unchanged.
+
+### Entry hashing
+
+Each entry commits to its transactions through a Merkle tree whose leaves are
+the signatures of every transaction in the entry. Signatures serve as compact
+commitments to their transactions, as each verifies only against its exact
+message. The resulting entry hashes are chained, and the final hash of each
+block becomes its recent blockhash.
+
+Typed signatures are large and may be randomized, so transactions with bit 5
+set instead contribute a single leaf: their message hash, as defined above.
+This commits the entry directly to the transaction's message and matches its
+identifier. Transactions without bit 5 set continue to contribute one leaf per
+signature, in order. As entry hashes determine blockhashes, this change is
+part of consensus and is activated by this proposal's feature gate.
+
+An entry therefore does not commit to the exact signatures of transactions
+with bit 5 set. This does not weaken any guarantee relied upon today:
+
+- Signatures are not visible to programs and do not affect execution, fees or
+  the bank hash. Any valid set of signatures authorizes identical execution.
+- Deduplication is keyed on the message hash, so a transaction cannot be
+  executed twice with different signatures.
+- Signature validity is attested by validators verifying every signature
+  during replay before voting on the block ID, which commits to the full block
+  contents including signatures. The entry hash does not, and never did,
+  attest to signature validity.
+
+Using message hashes as leaves for all transactions, and replacing the Merkle
+tree with a simpler commitment, is left to a follow-up proposal.
 
 ### Transaction size
 
@@ -274,14 +339,13 @@ The size of each `Signatures` entry is:
 | Scheme | 1 signer | 2 signers | 12 signers |
 | --- | ---: | ---: | ---: |
 | Ed25519 | 65 B | 130 B | 780 B |
-| Falcon-512 | 1,565 B | 3,130 B | 18,780 B |
 | ML-DSA-44 | 3,734 B | 7,468 B | 44,808 B |
 
 Under the current 4,096-byte v1 limit, a single ML-DSA-44 signer would leave
 only approximately 360 bytes for the message. SIMD-0742 raises the limit to
 8,192 bytes and is expected to activate before this proposal, at which point a
-transaction with a single Falcon-512 or ML-DSA-44 fee payer leaves
-approximately 6.6 KB or 4.4 KB respectively for the message.
+transaction with a single ML-DSA-44 fee payer leaves approximately 4.4 KB for
+the message.
 
 Other standardized post-quantum schemes consume most or all of an 8,192-byte
 transaction, making them impractical:
@@ -337,6 +401,41 @@ the change is confined to the encoding of the `Signatures` field, and the v1
 `TransactionConfigMask` exists to extend the format without a new version.
 Senders that do not use typed signatures are unaffected.
 
+### FN-DSA (Falcon)
+
+FN-DSA-512, standardized from Falcon-512, has a 897-byte public key and a
+666-byte signature, so a typed signature would take 1,565 bytes compared with
+3,734 bytes for ML-DSA-44. This leaves approximately 6.6 KB for the message in
+an 8,192-byte transaction, rather than 4.4 KB.
+
+FN-DSA is excluded for now because its standardization as FIPS 206 is not yet
+final, and its encoding and parameters may still change. It MAY be introduced
+as an additional scheme by a future proposal once the standard is stable.
+
+### Stateful hash-based signatures
+
+Stateful hash-based schemes, such as XMSS and LMS as specified in NIST SP
+800-208, are small enough to carry inline. XMSS-SHA2_10_256, for example, has
+a 64-byte public key and a 2,500-byte signature, and its security rests only on
+the hash function.
+
+However, each one-time key may only ever sign a single message, so the signer
+must track which keys have been used. Reusing one, for example by restoring a
+backup, signing from two devices, or re-signing a transaction that failed to
+land, can allow signatures to be forged. Fee payers sign frequently, often from
+several devices and relayers, making them a poor fit for stateful schemes.
+
+Stateful schemes are better suited to program derived address wallets, where
+the program can record which one-time keys have been used on-chain and reject
+reuse, and so remain at the program level. Such wallets currently roll back
+their key rotation whenever an action they authorize fails, leaving a
+broadcast signature for a key that remains in use. They are expected to become
+practical once recoverable CPI (`try_invoke_signed_v2`, see
+[discussion #755]) allows the key rotation to be committed even if the action
+fails.
+
+[discussion #755]: https://github.com/solana-foundation/solana-improvement-documents/discussions/755
+
 ### Signature verification precompiles
 
 Precompiles cannot confer top-level signer privileges or authorize fee
@@ -351,9 +450,10 @@ programs as ordinary signers.
 
 Wallets, SDKs and transaction parsers must support the typed signature encoding
 to construct and parse transactions with bit 5 set. Validators must implement
-the signature verification and address derivation of each active scheme. RPC
-providers and indexers must support message hash identifiers for typed
-signature transactions.
+the signature verification and address derivation of each active scheme, and
+the entry hashing rule for transactions with bit 5 set. RPC providers and
+indexers must support message hash identifiers for transactions with bit 5
+set.
 
 ## Security Considerations
 
@@ -383,7 +483,8 @@ verification, while being charged the same.
 
 ## Backwards Compatibility
 
-Legacy, v0 and v1 transactions without bit 5 set remain unchanged. Account
+Legacy, v0 and v1 transactions without bit 5 set remain unchanged, including
+their encoding, identifiers and contribution to entry hashes. Account
 addresses, account locking, program derived addresses, CPI and the program ABI
 remain unchanged. Programs relying on standard signer privileges require no
 modifications.
