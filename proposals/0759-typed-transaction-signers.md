@@ -367,6 +367,31 @@ validator, relayer, RPC provider and parser to reconstruct the message before
 it can be verified or inspected, to save 32 bytes per typed signer. Larger
 transaction sizes address the same need directly.
 
+### Elligator 2 address derivation
+
+Typed signer addresses could be derived without a bump. Elligator 2 computes
+two candidate points from a field element, exactly one of which lies on
+Curve25519. The other lies on its quadratic twist, which is exactly the set of
+encodings that fail Ed25519 decompression. Selecting the twist candidate:
+
+```text
+address = Elligator2'(sha256("typed-signer" || scheme || public_key))
+```
+
+yields an address that is always off-curve, removing the bump and the search
+for it. Verification costs about the same as for a program derived address, as
+both reduce to a single field exponentiation. The map is 4-to-1, as `r`, `-r`
+and `±1/(2r)` yield the same point, losing 1 to 2 bits of collision and
+preimage resistance compared with program derived addresses.
+
+Program derived addresses are used instead because they already exist.
+`create_program_address` and `find_program_address` are available in every
+SDK, and to programs through existing syscalls, so wallets and programs can
+derive typed signer addresses without new primitives. The twist branch of
+Elligator 2 is not a standardized construction, and would require its own
+specification and review. Reusing program derived addresses costs a one-byte
+bump, and an average of two derivations when an address is first found.
+
 ### A new transaction version
 
 Typed signatures could be introduced as a new transaction version. However,
