@@ -83,7 +83,7 @@ This proposal depends on the following:
 - **[Transaction ID discussion] (#763)**
 
     v2 transactions cannot be identified by their first signature, and require
-    the replacement identifier it proposes.
+    the replacement identifier and entry commitment it proposes.
 
 [SIMD-0385]: https://github.com/solana-foundation/solana-improvement-documents/pull/385
 
@@ -243,46 +243,10 @@ left to a follow-up proposal.
 A transaction has historically been identified by its first signature. This
 does not work for v2 transactions, as a randomized scheme such as ML-DSA allows
 a transaction to be validly signed many times over. A replacement identifier
-for all transactions is proposed separately in the
-[Transaction ID discussion], which this proposal depends on.
+for all transactions, and how entries commit to v2 transactions, are proposed
+separately in the [Transaction ID discussion], which this proposal depends on.
 
 [Transaction ID discussion]: https://github.com/solana-foundation/solana-improvement-documents/discussions/763
-
-### Entry hashing
-
-Each entry commits to its transactions with a Merkle tree over the signatures
-of every transaction in the entry. Entry hashes are chained, and the final
-hash of each block becomes its recent blockhash, so entry hashing is part of
-consensus.
-
-Typed signatures are committed in the same way, with one leaf per entry of
-`Signatures`, in transaction order and then signature order. A v2 transaction's
-leaves are its encoded `TypedSignature` entries, including the scheme prefix,
-so leaves of different schemes cannot be confused:
-
-```text
-leaves = []
-for tx in entry.transactions:
-    for signature in tx.signatures:
-        if tx.version == 2:
-            leaves.append(signature.scheme || signature.bump ||
-                          signature.public_key || signature.signature)
-        else:
-            leaves.append(signature)    // 64 bytes, unchanged
-```
-
-The Merkle tree is computed from `leaves` as today:
-
-```text
-level = [sha256(0x00 || leaf) for leaf in leaves]
-while len(level) > 1:
-    level = [sha256(0x01 || level[2i] || level[2i + 1]) for each pair,
-             pairing a final unpaired node with itself]
-root = level[0]
-```
-
-`root` is mixed into the entry hash as today, which with the `num_hashes` of 1
-required by Alpenglow is `sha256(previous_entry_hash || root)`.
 
 ### Transaction size
 
@@ -389,21 +353,9 @@ Typed signatures could instead be enabled by a bit of the v1
 `TransactionConfigMask`. However, configuration bits request optional
 behaviour, while typed signatures change the encoding of the `Signatures`
 field. A parser unaware of the bit would misread every signature, and
-transactions with and without the bit would need separate rules for
-encoding, entry hashing and identifiers. A new version makes the encoding
+transactions with and without the bit would need separate rules wherever
+signatures are parsed. A new version makes the encoding
 explicit, so a parser either supports v2 or rejects it, and v1 is unchanged.
-
-### Message hash entry leaves
-
-v2 transactions could instead contribute their message hash as a single entry
-leaf. This would be safe, as
-signatures do not affect execution and their validity is attested by
-validators during replay, but introduces a new kind of leaf. Signature leaves
-were originally intended for light client inclusion proofs, which are no
-longer used, so committing typed signatures as signatures are committed today
-is the smaller change. Using message hashes as leaves for all transactions,
-and replacing the Merkle tree with a simpler commitment, is left to a
-follow-up proposal.
 
 ### Signature verification precompiles
 
@@ -419,9 +371,9 @@ programs as ordinary signers.
 
 Wallets, SDKs and transaction parsers must support the v2 format to construct
 and parse transactions with typed signatures. Validators must implement the
-signature verification, address derivation and entry hashing of each active
-scheme. RPC providers and indexers must support the transaction identifiers of
-the [Transaction ID discussion].
+signature verification and address derivation of each active scheme. RPC
+providers and indexers must support the transaction identifiers of the
+[Transaction ID discussion].
 
 ## Security Considerations
 
@@ -448,8 +400,8 @@ verification, while being charged the same.
 
 ## Backwards Compatibility
 
-Legacy, v0 and v1 transactions remain unchanged, including their encoding,
-size limits and contribution to entry hashes. Account addresses,
+Legacy, v0 and v1 transactions remain unchanged, including their encoding and
+size limits. Account addresses,
 account locking, program derived addresses, CPI and the program ABI remain
 unchanged. Programs relying on standard signer privileges require no
 modifications.
