@@ -82,8 +82,9 @@ This proposal depends on the following:
 
 - **[Transaction ID discussion] (#763)**
 
-    v2 transactions cannot be identified by their first signature, and require
-    the replacement identifier and entry commitment it proposes.
+    v2 transactions cannot be identified by their first signature. The
+    replacement transaction identifier and entry commitment it proposes MUST
+    be active before this proposal is activated.
 
 [SIMD-0385]: https://github.com/solana-foundation/solana-improvement-documents/pull/385
 
