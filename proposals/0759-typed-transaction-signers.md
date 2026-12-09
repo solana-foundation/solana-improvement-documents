@@ -14,7 +14,7 @@ extends: SIMD-0385
 
 ## Summary
 
-Extend the v1 transaction format with typed signatures, allowing transaction
+Introduce a v2 transaction format with typed signatures, allowing transaction
 signers, including the fee payer, to authorize a transaction with signature
 schemes other than Ed25519, such as post-quantum signature schemes. Each typed
 signature carries its scheme identifier, a bump, the signer's public key and
@@ -74,20 +74,18 @@ goal of this proposal to:
 
 ## Dependencies
 
-This proposal depends on the following proposals:
+This proposal depends on the following:
 
 - **[SIMD-0385]: Transaction V1 Format**
 
-    Typed signatures are enabled through the v1 `TransactionConfigMask`.
+    The v2 transaction format is the v1 format with typed signatures.
 
-- **[SIMD-0742]: Increase TxV1 Size Limit to 8192 Bytes**
+- **[Transaction ID discussion] (#763)**
 
-    Post-quantum public keys and signatures are only practical to carry inline
-    with the 8,192-byte v1 transaction size limit, which MUST be active before
-    this proposal is activated.
+    v2 transactions cannot be identified by their first signature, and require
+    the replacement identifier it proposes.
 
 [SIMD-0385]: https://github.com/solana-foundation/solana-improvement-documents/pull/385
-[SIMD-0742]: https://github.com/solana-foundation/solana-improvement-documents/pull/742
 
 ## New Terminology
 
@@ -96,9 +94,9 @@ This proposal depends on the following proposals:
 - **Typed signer**: An address derived from a signature scheme identifier, a
   bump and a public key, whose signing authority is granted by a valid
   signature under that scheme.
-- **Typed signature**: An entry in the `Signatures` array of a v1 transaction
-  with bit 5 set, carrying a scheme identifier alongside its signature and,
-  for schemes other than Ed25519, the bump and public key of its signer.
+- **Typed signature**: An entry in the `Signatures` array of a v2 transaction,
+  carrying a scheme identifier alongside its signature and, for schemes other
+  than Ed25519, the bump and public key of its signer.
 
 ## Detailed Design
 
@@ -123,7 +121,8 @@ public key. ML-DSA-44 signatures are verified with ML-DSA.Verify as
 specified in [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), with an
 empty context string. Pre-hashed variants (HashML-DSA) are not supported.
 
-This proposal's feature gate enables bit 5 with schemes `0x00` and `0x01`.
+This proposal's feature gate enables v2 transactions with schemes `0x00` and
+`0x01`.
 Additional schemes MAY be introduced by future proposals, each activated by
 its own feature gate.
 
@@ -187,9 +186,10 @@ derivation is not enforced by validators.
 
 ### Transaction format
 
-Bit 5 of the `TransactionConfigMask` enables typed signatures. Its 4-byte
-`ConfigValue` is reserved and MUST be zero. When bit 5 is set, `Signatures`
-holds `num_required_signatures` entries, each encoded as follows:
+A v2 transaction is a v1 transaction, as specified by SIMD-0385, with a
+`VersionByte` of `130` and typed signatures. Every field other than
+`Signatures` is encoded and sanitized as in v1. `Signatures` holds
+`num_required_signatures` entries, each encoded as follows:
 
 ```rust
 struct TypedSignature {
@@ -201,14 +201,11 @@ struct TypedSignature {
 ```
 
 The scheme prefix determines the length of each entry, so an Ed25519 entry is
-`scheme || signature` and its bump is treated as zero. As in
-SIMD-0385, the offset of the `Signatures` field is determined by parsing the
-message. When bit 5 is not set, `Signatures` is encoded as specified by
-SIMD-0385.
+`scheme || signature`. As in v1, the offset of the `Signatures` field is
+determined by parsing the message.
 
-The transaction fails sanitization if:
+A v2 transaction MUST NOT exceed 8,192 bytes. It fails sanitization if:
 
-- Bit 5 is set and its `ConfigValue` is non-zero.
 - Any entry's scheme is unknown or not active.
 - The entries do not end exactly at the end of the transaction.
 
@@ -243,23 +240,13 @@ left to a follow-up proposal.
 
 ### Transaction identifiers
 
-A transaction has historically been identified by its first signature. As a
-transaction may be validly signed many times over, particularly with
-randomized schemes such as ML-DSA, transactions with bit 5 set are instead
-identified by their message hash:
+A transaction has historically been identified by its first signature. This
+does not work for v2 transactions, as a randomized scheme such as ML-DSA allows
+a transaction to be validly signed many times over. A replacement identifier
+for all transactions is proposed separately in the
+[Transaction ID discussion], which this proposal depends on.
 
-```text
-message_hash = blake3("solana-tx-message-v1" || message)
-```
-
-This is the hash validators already use to deduplicate transactions, so it is
-unique among processed transactions and requires no additional computation.
-
-RPC methods that accept or return transaction signatures, such as
-`getSignatureStatuses`, `getTransaction`, `getSignaturesForAddress` and
-`sendTransaction`, MUST accept and return the base58-encoded message hash for
-transactions with bit 5 set. The identifiers of other transactions are
-unchanged.
+[Transaction ID discussion]: https://github.com/solana-foundation/solana-improvement-documents/discussions/763
 
 ### Entry hashing
 
@@ -269,23 +256,22 @@ hash of each block becomes its recent blockhash, so entry hashing is part of
 consensus.
 
 Typed signatures are committed in the same way, with one leaf per entry of
-`Signatures`, in transaction order and then signature order:
+`Signatures`, in transaction order and then signature order. A v2 transaction's
+leaves are its encoded `TypedSignature` entries, including the scheme prefix,
+so leaves of different schemes cannot be confused:
 
 ```text
 leaves = []
 for tx in entry.transactions:
     for signature in tx.signatures:
-        if signature.scheme == 0x00:
-            leaves.append(signature.signature)    // 64 bytes
-        else:
+        if tx.version == 2:
             leaves.append(signature.scheme || signature.bump ||
                           signature.public_key || signature.signature)
+        else:
+            leaves.append(signature)    // 64 bytes, unchanged
 ```
 
-Ed25519 leaves omit the scheme prefix, so the leaves of a transaction with only
-Ed25519 signers are the same whether or not bit 5 is set. Other leaves include
-it, so that leaves of different schemes cannot be confused. The Merkle tree is
-computed from `leaves` as today:
+The Merkle tree is computed from `leaves` as today:
 
 ```text
 level = [sha256(0x00 || leaf) for leaf in leaves]
@@ -300,11 +286,16 @@ required by Alpenglow is `sha256(previous_entry_hash || root)`.
 
 ### Transaction size
 
-An Ed25519 typed signature takes 65 bytes, one more than without bit 5, and an
-ML-DSA-44 typed signature takes 3,734 bytes. A transaction with a single
+An Ed25519 typed signature takes 65 bytes, one more than in v1, and an
+ML-DSA-44 typed signature takes 3,734 bytes. A v2 transaction with a single
 ML-DSA-44 fee payer therefore leaves approximately 4.4 KB for the message
-within the 8,192-byte limit of SIMD-0742, compared with approximately 360
-bytes under the current 4,096-byte limit.
+within its 8,192-byte limit, compared with approximately 360 bytes within the
+4,096-byte limit of v1.
+
+The v2 limit is independent of the v1 limit, so v2 does not depend on
+[SIMD-0742], which proposes the same limit for v1.
+
+[SIMD-0742]: https://github.com/solana-foundation/solana-improvement-documents/pull/742
 
 ## Alternatives Considered
 
@@ -392,16 +383,20 @@ Elligator 2 is not a standardized construction, and would require its own
 specification and review. Reusing program derived addresses costs a one-byte
 bump, and an average of two derivations when an address is first found.
 
-### A new transaction version
+### A v1 configuration bit
 
-Typed signatures could be introduced as a new transaction version. However,
-the change is confined to the encoding of the `Signatures` field, and the v1
-`TransactionConfigMask` exists to extend the format without a new version.
+Typed signatures could instead be enabled by a bit of the v1
+`TransactionConfigMask`. However, configuration bits request optional
+behaviour, while typed signatures change the encoding of the `Signatures`
+field. A parser unaware of the bit would misread every signature, and
+transactions with and without the bit would need separate rules for
+encoding, entry hashing and identifiers. A new version makes the encoding
+explicit, so a parser either supports v2 or rejects it, and v1 is unchanged.
 
 ### Message hash entry leaves
 
-Transactions with bit 5 set could instead contribute their message hash as a
-single entry leaf, matching their identifier. This would be safe, as
+v2 transactions could instead contribute their message hash as a single entry
+leaf. This would be safe, as
 signatures do not affect execution and their validity is attested by
 validators during replay, but introduces a new kind of leaf. Signature leaves
 were originally intended for light client inclusion proofs, which are no
@@ -422,11 +417,11 @@ Users can hold funds in, and pay fees from, accounts that are not vulnerable to
 Ed25519 forgery. Programs require no changes, as typed signers are presented to
 programs as ordinary signers.
 
-Wallets, SDKs and transaction parsers must support the typed signature encoding
-to construct and parse transactions with bit 5 set. Validators must implement
-the signature verification, address derivation and entry hashing of each
-active scheme. RPC providers and indexers must support message hash
-identifiers for transactions with bit 5 set.
+Wallets, SDKs and transaction parsers must support the v2 format to construct
+and parse transactions with typed signatures. Validators must implement the
+signature verification, address derivation and entry hashing of each active
+scheme. RPC providers and indexers must support the transaction identifiers of
+the [Transaction ID discussion].
 
 ## Security Considerations
 
@@ -453,8 +448,8 @@ verification, while being charged the same.
 
 ## Backwards Compatibility
 
-Legacy, v0 and v1 transactions without bit 5 set remain unchanged, including
-their encoding, identifiers and contribution to entry hashes. Account
-addresses, account locking, program derived addresses, CPI and the program ABI
-remain unchanged. Programs relying on standard signer privileges require no
+Legacy, v0 and v1 transactions remain unchanged, including their encoding,
+size limits and contribution to entry hashes. Account addresses,
+account locking, program derived addresses, CPI and the program ABI remain
+unchanged. Programs relying on standard signer privileges require no
 modifications.
