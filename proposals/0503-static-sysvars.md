@@ -53,13 +53,13 @@ sysvar at a fixed, statically-known offset. The base address of a sysvar is the
 region base OR'd with its assigned offset:
 
 ```rust
-const MM_STATIC_SYSVARS: u64 = 0x05 << 32;
+const MM_SYSVAR_START: u64 = 0x09 << 32;
 // Rent occupies offset 0x00 within the region
 const SOL_RENT_SYSVAR: *const u8 =
-    (MM_STATIC_SYSVARS | 0x00) as *const u8;
+    (MM_SYSVAR_START | 0x00) as *const u8;
 // Clock occupies offset 0x18 within the region
 const SOL_CLOCK_SYSVAR: *const u8 =
-    (MM_STATIC_SYSVARS | 0x18) as *const u8;
+    (MM_SYSVAR_START | 0x18) as *const u8;
 ```
 
 We cast this value to a pointer, which is then consumed in a program:
@@ -71,7 +71,7 @@ let lamports_per_byte: u64 = unsafe { *(SOL_RENT_SYSVAR as *const u64) };
 This produces the following bytecode:
 
 ```asm
-lddw r3, 0x500000000 // SOL_RENT_SYSVAR
+lddw r3, 0x900000000 // SOL_RENT_SYSVAR
 ldxdw r3, [r3+0]
 ```
 
@@ -81,12 +81,17 @@ This proposal introduces a new read-only VM memory region for static sysvars:
 
 | Region | Address Range | Permissions |
 |--------|--------------|-------------|
-| Static Sysvars | `0x500000000..0x600000000` | Read-only |
+| Static Sysvars | `0x900000000..0x1000000000` | Read-only |
 
 This is the fifth memory region in the SBPF virtual address space, following
 the existing regions for readonly data (`0x100000000`), stack
 (`0x200000000`), heap (`0x300000000`), and serialized input
 (`0x400000000`).
+
+The address region is intentionally chosen to start at `0x900000000` to align
+with the upcoming Program Runtime ABIv2.
+
+This region must only be mapped for programs SBPFv3 or newer.
 
 The region has a fixed layout: supported sysvars are tightly packed at stable
 offsets within the region (see [Supported Sysvars](#supported-sysvars)), each
@@ -98,21 +103,20 @@ bytes inserted between sysvars to satisfy alignment are zero-filled.
 The virtual address of a static sysvar is computed as:
 
 ```
-address = MM_STATIC_SYSVARS | offset(sysvar)
+address = MM_SYSVAR_START | offset(sysvar)
 ```
 
-Where `MM_STATIC_SYSVARS` is `0x05 << 32` (`0x500000000`) and `offset(sysvar)`
+Where `MM_SYSVAR_START` is `0x09 << 32` (`0x900000000`) and `offset(sysvar)`
 is the sysvar's assigned offset within the region. Offsets are part of the
 protocol and, once assigned, are permanent.
 
-### Meory Mapping
+### Memory Mapping
 
 The region is backed by a single contiguous, read-only host buffer laid out
 exactly as described above. A single `MemoryRegion` maps the entire
-`0x500000000` range onto this buffer, so translating a static sysvar address is
+`0x900000000` range onto this buffer, so translating a static sysvar address is
 a base-plus-offset resolution — the same lowered form as any other
 direct-mapped memory access, with no syscall, no stack allocation, and no copy.
-This feature is only active under direct mapping.
 
 The runtime owns and maintains this buffer. At the slot boundary, when the
 current sysvar values are computed, their canonical bytes are written into the
@@ -129,8 +133,7 @@ any other region.
 
 ### Supported Sysvars
 
-The following sysvars are supported through the static sysvar interface. All
-sysvars present in the `SysvarCache` are eligible for exposure.
+The following sysvars are supported through the static sysvar interface.
 
 | Sysvar | Canonical Name | Offset | Size (bytes) |
 |--------|---------------|--------|--------------|
@@ -138,11 +141,26 @@ sysvars present in the `SysvarCache` are eligible for exposure.
 | Clock | `SOL_CLOCK_SYSVAR` | `0x18` | 40 |
 | EpochSchedule | `SOL_EPOCH_SCHEDULE_SYSVAR` | `0x40` | 33 |
 | LastRestartSlot | `SOL_LAST_RESTART_SLOT_SYSVAR` | `0x68` | 8 |
-| EpochRewards | `SOL_EPOCH_REWARDS_SYSVAR` | `0x70` | 49 |
-| SlotHashes | `SOL_SLOT_HASHES_SYSVAR` | `0xA8` | 20488 |
+| EpochRewards | `SOL_EPOCH_REWARDS_SYSVAR` | `0x70` | 81 |
+| LastSlotHash | N/A | `0xC8` | 40 |
 
-New sysvars are added by appending them at the next available aligned offset;
-existing offsets never move. Larger sysvars are appended in the same way.
+New sysvars are added by appending them at the next available aligned offset,
+which is `0xF0`. Existing offsets never move. Larger sysvars are appended in
+the same way.
+
+### `LastSlotHash`
+
+The last slot hash is the top slot hash in the `SOL_SLOT_HASHES_SYSVAR`,
+which is an array of 512 `(u64, [u8; 32])` entries which correspond to
+`(slot, hash)`. Specifically, it is bytes `0..40` of the Slot Hashes
+sysvar data.
+
+Its canonical name in the previous section's table is `N/A`, since the
+last slot hash itself is not a current sysvar. It is instead one single
+data point from the existing Slot Hashes sysvar supported in the static
+sysvars region. Programs that require more slot hash entries than the
+top entry must use one of the other retrieval methods, such as
+`sol_get_sysvar` or the Slot Hashes sysvar account itself.
 
 ## Alternatives Considered
 
@@ -206,3 +224,4 @@ all relevant programs and SDKs. All existing Syscall/Sysvar APIs will continue
 to function as normal.
 
 [benchmarks]: https://github.com/blueshift-gg/static-sysvars/blob/a6ab300c5aaeaebc510fc3091a2950275e568b89/BENCHMARKS.md
+
