@@ -120,11 +120,11 @@ direct-mapped memory access, with no syscall, no stack allocation, and no copy.
 
 The runtime owns and maintains this buffer. At the slot boundary, when the
 current sysvar values are computed, their canonical bytes are written into the
-buffer in place. Only sysvars that actually changed need to be re-written — in
-steady state this is `Clock` and `SlotHashes`; `Rent`,
-`EpochSchedule`, and others change rarely. The buffer is immutable for the
-duration of the slot, so it is shared by reference into every transaction's
-memory mapping with no per-transaction setup and no per-access overhead.
+buffer in place. Only sysvars that actually changed need to be re-written.
+
+The buffer is immutable for the duration of the slot, so it is shared by
+reference into every transaction's memory mapping with no per-transaction
+setup and no per-access overhead.
 
 The region does not fault on gaps. Reads of the alignment padding between
 sysvars return zero. Only accesses that fall outside the region's mapped extent
@@ -139,13 +139,11 @@ The following sysvars are supported through the static sysvar interface.
 |--------|---------------|--------|--------------|
 | Rent | `SOL_RENT_SYSVAR` | `0x00` | 17 |
 | Clock | `SOL_CLOCK_SYSVAR` | `0x18` | 40 |
-| EpochSchedule | `SOL_EPOCH_SCHEDULE_SYSVAR` | `0x40` | 33 |
-| LastRestartSlot | `SOL_LAST_RESTART_SLOT_SYSVAR` | `0x68` | 8 |
-| EpochRewards | `SOL_EPOCH_REWARDS_SYSVAR` | `0x70` | 81 |
-| LastSlotHash | N/A | `0xC8` | 40 |
+| LastRestartSlot | `SOL_LAST_RESTART_SLOT_SYSVAR` | `0x40` | 8 |
+| LastSlotHash | N/A | `0x48` | 40 |
 
 New sysvars are added by appending them at the next available aligned offset,
-which is `0xF0`. Existing offsets never move. Larger sysvars are appended in
+which is `0x70`. Existing offsets never move. Larger sysvars are appended in
 the same way.
 
 ### `LastSlotHash`
