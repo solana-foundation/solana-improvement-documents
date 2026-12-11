@@ -37,12 +37,11 @@ There are several reasons to make these changes.
 
 - [SIMD-0674] needs a place to store each validator's location on-chain.
 - Validators already save the state of each vote account at every epoch
-  boundary, and [SIMD-0676] puts this on-chain. So the vote account only
-  needs to hold its current values.
+  boundary. So the vote account only needs to hold its current values.
 - Under Alpenglow, historical `votes` are not used, `epoch_credits`
   have a different meaning and a `bls_pubkey_compressed` is needed for
   all vote accounts. The authorized voter no longer signs votes, so
-  it is not needed as a signer.
+  only the latest one is kept.
 
 ## Dependencies
 
@@ -53,8 +52,6 @@ There are several reasons to make these changes.
   state that the inflation rewards are calculated from.
 - [SIMD-0384] Alpenglow changes the meaning of `votes` and
   `epoch_credits` and requires `bls_pubkey_compressed` to be set.
-- [SIMD-0676] On-Chain Epoch Stakes stores the per-epoch vote account
-  state that is not stored in Vote Account v5.
 
 [SIMD-0123]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0123-block-revenue-distribution.md
 [SIMD-0185]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0185-vote-account-v4.md
@@ -83,16 +80,16 @@ The new Vote Account v5 state layout:
 | 100 | 32 | block_revenue_collector | `Pubkey` |
 | 132 | 12 | location | `[u8; 12]`, all zero |
 | 144 | 8 | pending_delegator_rewards | `u64` |
-| 152 | 2 | inflation_rewards_commission_bps | `u16` |
-| 154 | 2 | block_revenue_commission_bps | `u16` |
-| 156 | 4 | accumulated_lamports_len | `u32`, at most 5 |
-| 160 | 48 | bls_pubkey_compressed | `[u8; 48]` |
-| 208 | 8 | latest_vote | `u64`, `u64::MAX` = none |
-| 216 | 8 | root_slot | `u64`, `u64::MAX` = none |
-| 224 | 32 | authorized_voter | `Pubkey` |
-| 256 | 120 | accumulated_lamports | `[(epoch, lamports, prev_lamports); 5]` |
-| 376 | 16 | last_timestamp | `(slot: u64, timestamp: i64)` |
-| 392 | 559 | zeroed | `[u8; 559]`, all zero |
+| 152 | 48 | bls_pubkey_compressed | `[u8; 48]` |
+| 200 | 8 | latest_vote | `u64`, `u64::MAX` = none |
+| 208 | 8 | root_slot | `u64`, `u64::MAX` = none |
+| 216 | 16 | last_timestamp | `(slot: u64, timestamp: i64)` |
+| 232 | 40 | authorized_voter | `(epoch: u64, pubkey: Pubkey)` |
+| 272 | 2 | inflation_rewards_commission_bps | `u16` |
+| 274 | 2 | block_revenue_commission_bps | `u16` |
+| 276 | 4 | accumulated_lamports_len | `u32`, at most 5 |
+| 280 | 120 | accumulated_lamports | `[(epoch, lamports, prev_lamports); 5]` |
+| 400 | 551 | zeroed | `[u8; 551]`, all zero |
 
 All integers are little-endian. Note that the account size is 951
 bytes, which is smaller than the 3762 bytes of Vote Account v4. There
@@ -108,8 +105,8 @@ multiple of 4 bytes and all `u16`'s at a multiple of 2 bytes.
   vote account's latest vote, or `u64::MAX` if the vote account hasn't
   voted.
 - `authorized_voter` replaces `authorized_voters`. It contains the
-  vote account's current authorized voter. It is no longer a signer for
-  any Vote program instruction, and will be removed in a future version.
+  vote account's latest authorized voter and the epoch it was authorized
+  for.
 - `zeroed` isn't technically a field, but zeroed padding at the end of
   the vote state.
 
@@ -163,7 +160,7 @@ the conversion function below for each field:
 | bls_pubkey_compressed | copied |
 | latest_vote | slot of the last `votes` entry, or `u64::MAX` if none |
 | root_slot | copied, or `u64::MAX` if `None` |
-| authorized_voter | pubkey of the last `authorized_voters` entry |
+| authorized_voter | the last `authorized_voters` entry |
 | accumulated_lamports | the last 5 `epoch_credits` entries, in order |
 | last_timestamp | copied |
 | zeroed | all zero |
@@ -191,20 +188,17 @@ lamports are added on top of its last Tower entry in
 
 ### Vote Program Changes
 
-All Vote program instructions MUST support Vote Account v5. For a Vote
-Account v5, the authorized voter is no longer accepted as a signer. The
-following instructions change:
+All Vote program instructions MUST support Vote Account v5. The
+instructions and their signers do not change. A Vote Account v5 only
+stores one authorized voter, so for a Vote Account v5:
 
 - `Authorize`, `AuthorizeChecked`, `AuthorizeWithSeed` and
-  `AuthorizeCheckedWithSeed`, when authorizing a new voter, MUST be
-  signed by the authorized withdrawer. They MUST replace
-  `authorized_voter`. The change takes effect immediately, and these
-  instructions no longer fail with `TooSoonToReauthorize`.
-- `UpdateLocation` from [SIMD-0674] MUST be signed by the authorized
-  withdrawer.
-
-All other instructions are unchanged. The behaviour for a Vote Account
-v4 is unchanged.
+  `AuthorizeCheckedWithSeed`, when authorizing a new voter for a target
+  epoch, MUST fail with `TooSoonToReauthorize` if the epoch of
+  `authorized_voter` is already the target epoch. Otherwise they MUST
+  replace `authorized_voter` with the target epoch and the new voter.
+- Where an instruction is signed by the authorized voter, this is the
+  pubkey of `authorized_voter`.
 
 ### Runtime Changes
 
@@ -336,20 +330,17 @@ Account v5:
   need to save it at each epoch boundary. This would mean that vote
   accounts could no longer be closed, because a validator joining the
   network needs the state of every vote account for the current epoch.
-  [SIMD-0676] solves this without disabling closure.
 - Store the commission rate changes and the epoch in which each takes
   effect. [SIMD-0676] already has the commission rates for each epoch.
 - Add a `rank` field for the validator's Alpenglow rank. [SIMD-0676]
   already has this as `bls_signer_index`.
-- Remove the `authorized_voter` field in this SIMD. It is only removed
-  as a signer here, and the field will be removed in a future version.
+- Remove the authorized voter completely. This needs changes to the
+  Vote program instructions, so is left to a future SIMD.
 
 ## Impact
 
 - All third-party programs and tools that parse vote accounts MUST
   support Vote Account v5.
-- Validators can keep their authorized voter keypair, as it maps 1:1
-  to their BLS key. It can no longer sign Vote program instructions.
 
 ## Security Considerations
 
