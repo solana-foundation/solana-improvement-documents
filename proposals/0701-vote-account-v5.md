@@ -16,38 +16,32 @@ extends: SIMD-0185
 ## Summary
 
 Introduces Vote Account v5, the successor to Vote Account v4. This is a new
-vote account layout designed to facilitate zero-copy access, support
-the geo-aware leader schedule and include more information about
-commission rate changes. We take the opportunity to clean up some tech
-debt from Vote Account v4.
+vote account layout designed to facilitate zero-copy access and support
+the geo-aware leader schedule. We take the opportunity to clean up some
+tech debt from Vote Account v4.
 
 Differences from Vote Account v4:
 
 1. New `location` field described in more detail in [SIMD-0674].
 2. `bls_pubkey_compressed` is now mandatory.
 3. Replaces the `votes` array with a single optional `latest_vote`.
-4. Replaces each commission rate with a commission schedule.
+4. Replaces `authorized_voters` with a single `authorized_voter`.
 5. Renames `epoch_credits` to `accumulated_lamports` and keeps only the
    last 5 entries.
 6. Dynamically-sized fields are now statically-sized for zero-copy access
 7. Reduces the account size from 3762 bytes to 951 bytes.
-8. Adds a `rank` field, which is just a placeholder in this SIMD.
 
 ## Motivation
 
 There are several reasons to make these changes.
 
 - [SIMD-0674] needs a place to store each validator's location on-chain.
-- Under [SIMD-0249], a commission change made in epoch E takes effect
-  from epoch E+2. On-chain programs therefore have no visibility into
-  the effective commission rate of the vote account, or into when
-  queued-up commission rate changes take effect. Storing up to 4
-  commission rate changes, with the epoch in which each takes effect,
-  gives on-chain programs visibility into the previous epoch's rate,
-  the current rate and up to two pending rate changes.
+- Validators already save the state of each vote account at every epoch
+  boundary. So the vote account only needs to hold its current values.
 - Under Alpenglow, historical `votes` are not used, `epoch_credits`
   have a different meaning and a `bls_pubkey_compressed` is needed for
-  all vote accounts.
+  all vote accounts. The authorized voter no longer signs votes, so
+  only the latest one is kept.
 
 ## Dependencies
 
@@ -63,9 +57,9 @@ There are several reasons to make these changes.
 [SIMD-0185]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0185-vote-account-v4.md
 [SIMD-0232]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0232-custom-commission-collector.md
 [SIMD-0249]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0249-delay-commission-updates.md
-[SIMD-0291]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0291-commission-rate-in-basis-points.md
 [SIMD-0384]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0384-alpenglow-migration.md
 [SIMD-0674]: https://github.com/solana-foundation/solana-improvement-documents/pull/674
+[SIMD-0676]: https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0676-on-chain-epoch-stakes.md
 
 ## New Terminology
 
@@ -86,54 +80,33 @@ The new Vote Account v5 state layout:
 | 100 | 32 | block_revenue_collector | `Pubkey` |
 | 132 | 12 | location | `[u8; 12]`, all zero |
 | 144 | 8 | pending_delegator_rewards | `u64` |
-| 152 | 4 | inflation_rewards_commission_bps_len | `u32`, 1 to 4 |
-| 156 | 4 | block_revenue_commission_bps_len | `u32`, 1 to 4 |
-| 160 | 32 | inflation_rewards_commission_bps_epochs | `[u64; 4]` |
-| 192 | 8 | inflation_rewards_commission_bps | `[u16; 4]` |
-| 200 | 32 | block_revenue_commission_bps_epochs | `[u64; 4]` |
-| 232 | 8 | block_revenue_commission_bps | `[u16; 4]` |
-| 240 | 48 | bls_pubkey_compressed | `[u8; 48]` |
-| 288 | 8 | latest_vote | `u64`, `u64::MAX` = none |
-| 296 | 8 | root_slot | `u64`, `u64::MAX` = none |
-| 304 | 4 | authorized_voters_len | `u32`, at most 4 |
-| 308 | 4 | accumulated_lamports_len | `u32`, at most 5 |
-| 312 | 160 | authorized_voters | `[(epoch: u64, pubkey: Pubkey); 4]` |
-| 472 | 120 | accumulated_lamports | `[(epoch, lamports, prev_lamports); 5]` |
-| 592 | 16 | last_timestamp | `(slot: u64, timestamp: i64)` |
-| 608 | 10 | rank | `(epoch: u64, rank: u16)`, `(u64::MAX, u16::MAX)` = none |
-| 618 | 333 | zeroed | `[u8; 333]`, all zero |
+| 152 | 48 | bls_pubkey_compressed | `[u8; 48]` |
+| 200 | 8 | latest_vote | `u64`, `u64::MAX` = none |
+| 208 | 8 | root_slot | `u64`, `u64::MAX` = none |
+| 216 | 16 | last_timestamp | `(slot: u64, timestamp: i64)` |
+| 232 | 40 | authorized_voter | `(epoch: u64, pubkey: Pubkey)` |
+| 272 | 2 | inflation_rewards_commission_bps | `u16` |
+| 274 | 2 | block_revenue_commission_bps | `u16` |
+| 276 | 4 | accumulated_lamports_len | `u32`, at most 5 |
+| 280 | 120 | accumulated_lamports | `[(epoch, lamports, prev_lamports); 5]` |
+| 400 | 551 | zeroed | `[u8; 551]`, all zero |
 
 All integers are little-endian. Note that the account size is 951
 bytes, which is smaller than the 3762 bytes of Vote Account v4. There
 is no padding. Each field starts at a multiple of its own size:
-all `u64` and `i64`'s at a multiple of 8 bytes and all `u32` and
-`i32`'s at a multiple of 4 bytes.
+all `u64` and `i64`'s at a multiple of 8 bytes, all `u32`'s at a
+multiple of 4 bytes and all `u16`'s at a multiple of 2 bytes.
 
 ### New Fields
 
 - `location` - the validator's location. This field is not set in this SIMD,
    but will be updated in [SIMD-0674].
-- `inflation_rewards_commission_bps_len`,
-  `inflation_rewards_commission_bps_epochs` and
-  `inflation_rewards_commission_bps` replace the Vote Account v4
-  `inflation_rewards_commission_bps` field. These hold between 1 and 4
-  inflation rewards commission rate changes and the epoch in which each
-  takes effect.
-  Change `i` means "commission rate
-  `inflation_rewards_commission_bps[i]` applies from epoch
-  `inflation_rewards_commission_bps_epochs[i]`." See
-  [Commission Rate Changes](#commission-rate-changes).
-- Similarly, `block_revenue_commission_bps_len`,
-  `block_revenue_commission_bps_epochs` and
-  `block_revenue_commission_bps` contain the changes to the block
-  revenue commission, replacing `block_revenue_commission_bps`.
 - `latest_vote` replaces `votes`. It contains the slot number of the
   vote account's latest vote, or `u64::MAX` if the vote account hasn't
   voted.
-- `rank` - the validator's Alpenglow rank and the epoch during which
-  it held this rank. This is an optional field - if it's not set,
-  the epoch is `u64::MAX` and the rank is `u16::MAX`. This field is not
-  set in this SIMD, but will be updated in a future SIMD.
+- `authorized_voter` replaces `authorized_voters`. It contains the
+  vote account's latest authorized voter and the epoch it was authorized
+  for.
 - `zeroed` isn't technically a field, but zeroed padding at the end of
   the vote state.
 
@@ -145,9 +118,6 @@ v4. There are some encoding changes to support zero-copy access:
 - `bls_pubkey_compressed` is now mandatory.
 - `root_slot` is now `u64::MAX` when there is no root, instead of
   being serialized as a bincode `Option`.
-- `authorized_voters` is a fixed-size array of up to 4 entries in
-  increasing epoch order. `authorized_voters_len` holds the number of
-  these entries.
 - `epoch_credits` is renamed to `accumulated_lamports` to reflect the
   changed semantics post-Alpenglow: this array now holds lamports
   instead of credits. It is now a fixed-size array of up to 5 entries,
@@ -171,86 +141,31 @@ true:
 Further, for a state to be valid, the following MUST hold true:
 
 - `location` is all zero.  Note that this will be relaxed in [SIMD-0674].
-- The inflation rewards commission rate fields hold 1 to 4 commission
-  rate changes.
-- The block revenue commission rate fields hold 1 to 4 commission
-  rate changes.
-- `authorized_voters` has at most 4 entries with strictly increasing
-  epochs.
 - `accumulated_lamports` has at most 5 entries.
-- `rank` is `(u64::MAX, u16::MAX)`.
-- For every fixed size list, each entry at or after its length is zero.
+- Each `accumulated_lamports` entry at or after its length is zero.
 - `zeroed` is all zero.
-
-### Commission Rate Changes
-
-The only way commission rate changes are made is through the Vote
-program `UpdateCommission` and `UpdateCommissionBps` instructions. See
-[SIMD-0291].
-
-When these instructions succeed for epoch `E`, the Vote program MUST
-record the change `(E + 2, bps)` in the appropiate commission array.
-This is because, as per [SIMD-0249], the new rate will take effect at
-epoch `E + 2`.
-
-If the last entry in the array is already for epoch `E + 2`, the `bps`
-value is overwritten. Otherwise the new entry is appended to the end
-of the list. If there are already 4 changes, the oldest one is removed
-first.
-
-Old entries are not removed when their epoch passes. An entry is only
-removed when a new change pushes it out.
-
-The rate for an epoch `X` is the `bps` of the entry with the highest
-epoch that is not after `X`.
-
-This SIMD does not change the semantics of how much delay each commission
-update incurs. It only records extra data into the vote account so that
-on-chain programs can use this.
-
-#### Example 1
-
-If there are already 4 entries in a commission rate array:
-
-| Epoch | 0 | 1 | 2 | 3 |
-|-------|--:|--:|--:|--:|
-| Rate | 10 | 11 | 12 | 13 |
-
-and a `[E=2, rate=14]` commission rate update occurs, then the oldest
-entry is removed and the new one is added at the end:
-
-| Epoch | 1 | 2 | 3 | 4 |
-|-------|--:|--:|--:|--:|
-| Rate | 11 | 12 | 13 | 14 |
-
-If no more changes are made, the array stays the same in future epochs.
 
 ### Conversion from Vote Account v4
 
 Vote Account v4 state can be converted to the new Vote Account v5 state using
-the conversion function below for each field, where `E` is the current epoch:
+the conversion function below for each field:
 
 | Field | Value |
 |-------|-------|
 | node_pubkey … block_revenue_collector | copied |
 | pending_delegator_rewards | copied |
 | location | all zero |
-| inflation rewards commission | one entry: `(E + 2, rate)` |
-| block revenue commission | one entry: `(E + 2, rate)` |
+| inflation_rewards_commission_bps | copied |
+| block_revenue_commission_bps | copied |
 | bls_pubkey_compressed | copied |
 | latest_vote | slot of the last `votes` entry, or `u64::MAX` if none |
 | root_slot | copied, or `u64::MAX` if `None` |
-| authorized_voters | copied, in increasing epoch order |
+| authorized_voter | the last `authorized_voters` entry |
 | accumulated_lamports | the last 5 `epoch_credits` entries, in order |
 | last_timestamp | copied |
-| rank | `(u64::MAX, u16::MAX)` |
 | zeroed | all zero |
 
-A Vote Account v4 only stores its latest rate, so the conversion
-records it as `(E + 2, rate)`, even if the rate was set long ago. The
-rates for epochs `E` and `E + 1` are not stored in the vote account.
-Rewards for those epochs use the rates the runtime saved at the earlier
-epoch boundaries, as they do today.
+The last `authorized_voters` entry is the one with the highest epoch.
 
 Conversion MUST only convert a 3762-byte Vote Account v4, and MUST then
 shrink it to 951 bytes. The account keeps its lamports.
@@ -261,6 +176,9 @@ older than v4 will fail, because they do not have a BLS key set. So older
 vote accounts must first be converted to Vote Account v4, and set a valid
 BLS key, before they can be converted to Vote Account v5.
 
+Conversion MUST also fail with `InvalidAccountData` if the Vote Account
+v4 has no `authorized_voters` entries.
+
 An account can be converted before it has voted in Alpenglow. Its
 `latest_vote`, `root_slot` and `last_timestamp` then still hold its old
 Tower values, which are replaced once it starts voting in Alpenglow. New
@@ -268,51 +186,19 @@ lamports are added on top of its last Tower entry in
 `accumulated_lamports`. See [Runtime Changes](#runtime-changes) and
 [Accumulated Lamports](#accumulated-lamports) for details.
 
-#### Example 2
-
-If a Vote Account v4 with a stored commission rate of 500 in the
-account state is converted to Vote Account v5 during epoch 100, the
-commission array will be:
-
-| Epoch | 102 |
-|-------|----:|
-| Rate | 500 |
-
-This does not necessarily mean that the rate changed in epoch 100,
-just that the previous historical values from before the conversion
-are not stored on-chain.
-
-#### Example 3
-
-If a Vote Account v4 has had its commission rate changed from 500 to
-700 during epoch 99, and is then converted to a Vote Account v5 during
-epoch 100, the commission array will be:
-
-| Epoch | 102 |
-|-------|----:|
-| Rate | 700 |
-
-The change made in epoch 99 takes effect in epoch 101, so the rates
-actually used by the runtime are:
-
-| Epoch | 100 | 101 | 102 |
-|-------|----:|----:|----:|
-| Effective Rate | 500 | 700 | 700 |
-
-The array does not show that 500 was used in epoch 100, or that 700 is
-already used in epoch 101.
-
 ### Vote Program Changes
 
 All Vote program instructions MUST support Vote Account v5. The
-semantics of some instructions MUST change:
+instructions and their signers do not change. A Vote Account v5 only
+stores one authorized voter, so for a Vote Account v5:
 
 - `Authorize`, `AuthorizeChecked`, `AuthorizeWithSeed` and
-  `AuthorizeCheckedWithSeed` MUST fail with `InvalidInstructionData`
-  if, after purging, adding an authorized voter would exceed
-  the limit of 4 authorized voters.
-- `UpdateCommission` and `UpdateCommissionBps` MUST behave as described
-  above in [Commission Rate Changes](#commission-rate-changes).
+  `AuthorizeCheckedWithSeed`, when authorizing a new voter for a target
+  epoch, MUST fail with `TooSoonToReauthorize` if the epoch of
+  `authorized_voter` is already the target epoch. Otherwise they MUST
+  replace `authorized_voter` with the target epoch and the new voter.
+- Where an instruction is signed by the authorized voter, this is the
+  pubkey of `authorized_voter`.
 
 ### Runtime Changes
 
@@ -352,8 +238,9 @@ semantics of some instructions MUST change:
 
   Commission rate selection is unchanged: the rate is still read from the
   vote account state in the validators internal cache, as in [SIMD-0249] and [SIMD-0123].
-  For a Vote Account v5, the rate is the `bps` of the last entry in each
-  commission array, in the cached vote account. See [Commission Rate Changes](#commission-rate-changes).
+  For a Vote Account v5, the rate is `inflation_rewards_commission_bps`
+  or `block_revenue_commission_bps` of the cached vote account, as for a
+  Vote Account v4.
 
 ### Accumulated Lamports
 
@@ -436,11 +323,19 @@ Account v5:
 
 - Keep the 3762-byte size of Vote Account v4. However, this is
   unnecessary and there are performance benefits to hashing smaller
-  accounts. 951 bytes leaves a bit of room for extra fields in the
-  future without having to worry about changing the rent-exempt value
-  for vote accounts.
-- Set each validator's Alpenglow rank in this SIMD. This is a bigger
-  change to the runtime, so a future SIMD will set the `rank` field.
+  accounts. 951 bytes leaves room for extra fields in the future
+  without having to worry about changing the rent-exempt value for vote
+  accounts.
+- Store per-epoch state in the vote account, so that validators don't
+  need to save it at each epoch boundary. This would mean that vote
+  accounts could no longer be closed, because a validator joining the
+  network needs the state of every vote account for the current epoch.
+- Store the commission rate changes and the epoch in which each takes
+  effect. [SIMD-0676] already has the commission rates for each epoch.
+- Add a `rank` field for the validator's Alpenglow rank. [SIMD-0676]
+  already has this as `bls_signer_index`.
+- Remove the authorized voter completely. This needs changes to the
+  Vote program instructions, so is left to a future SIMD.
 
 ## Impact
 
@@ -468,5 +363,5 @@ A series of test fixtures MUST be provided, using the
 [conformance tooling](https://github.com/anza-xyz/agave/wiki/Conformance-Tools).
 These MUST include the following scenarios at a minimum: conversion from
 Vote Account v4 (including no BLS key and the resize to 951 bytes),
-commission updates in one and in consecutive epochs and all Vote Account
-v5 states that fail validation.
+authorizing a new voter, commission updates and all Vote Account v5
+states that fail validation.
