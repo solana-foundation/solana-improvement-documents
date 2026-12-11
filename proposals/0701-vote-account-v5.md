@@ -166,7 +166,11 @@ A Vote Account v5 MUST fail to deserialize unless all of following are
 true:
 
 - The account data length is exactly 951 bytes.
-- `location` is all zero.
+- The dicriminant is 4.
+
+Further, for a state to be valid, the following MUST hold true:
+
+- `location` is all zero.  Note that this will be relaxed in [SIMD-0674].
 - The inflation rewards commission rate fields hold 1 to 4 commission
   rate changes.
 - The block revenue commission rate fields hold 1 to 4 commission
