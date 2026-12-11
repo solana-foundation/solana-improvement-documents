@@ -66,9 +66,11 @@ true. The checks run in this order:
 
 3. Any byte in `[result, result + 64 * write_count)` is not writable. That
    includes an unmapped address, a read-only region, and a range that crosses
-   a region boundary. This is an access violation. Address 0 fails here; there
-   is no separate null check. When `write_count` is 0 the range is empty, no
-   memory is accessed, and this check passes for any `result`.
+   a region boundary. If any byte in the range is not writable, the
+   syscall fails with `EbpfError::AccessViolation`. When `write_count`
+   is 0 the range is empty, no memory is accessed, and this check
+   passes for any `result`. There is no separate null check; address
+   0 fails here unless `write_count` is 0.
 
 If every check passes, the syscall writes the entries and returns
 `leader_count`.
