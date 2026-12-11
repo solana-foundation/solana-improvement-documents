@@ -179,6 +179,9 @@ older than v4 will fail, because they do not have a BLS key set. So older
 vote accounts must first be converted to Vote Account v4, and set a valid
 BLS key, before they can be converted to Vote Account v5.
 
+Conversion MUST also fail with `InvalidAccountData` if the Vote Account
+v4 has no `authorized_voters` entries.
+
 An account can be converted before it has voted in Alpenglow. Its
 `latest_vote`, `root_slot` and `last_timestamp` then still hold its old
 Tower values, which are replaced once it starts voting in Alpenglow. New
