@@ -468,7 +468,7 @@ published historical fields under the transition rules above.
 Publication preserves pre-funded balances and mints only a rent shortfall.
 Closure burns the full expired balance. Funding uses the current rent minimum.
 At 5,080 lamports per byte and 128 bytes of account overhead, eight maximum
-accounts need about 21.46 SOL if entirely funded by the runtime. Once the window
+accounts need about 20.16 SOL if entirely funded by the runtime. Once the window
 is full, an expired account offsets funding a new account of the same size.
 Transfers can raise balances but cannot enlarge the account data.
 
