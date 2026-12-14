@@ -14,8 +14,8 @@ feature: (fill in with feature tracking issues once accepted)
 
 Publish the stake and vote-account snapshot taken at the start of epoch `E` in
 an on-chain account keyed by `E`. It contains delegated stake, identity,
-commission, reward state, collectors, location, and the
-BLS key and signer index used for Alpenglow in `E + 1`.
+commission, reward state, collectors, location, and the BLS key and signer
+index used for Alpenglow in `E + 1`.
 Retain eight snapshots: the current epoch and seven previous epochs. Close
 older accounts at epoch boundaries.
 
@@ -113,7 +113,7 @@ give the reward lamports recorded during 99.
 
 ### Account Structure
 
-Each version has an immutable binary layout and field meanings. Any change to
+Version 1 has an immutable binary layout and field meanings. Any change to
 that layout or those meanings, including use of padding bytes for data,
 **MUST** introduce a new version. All multi-byte integers are little-endian.
 The header is 32 bytes, followed by `num_entries` entries of 248 bytes each.
@@ -127,9 +127,9 @@ Entries are sorted in ascending lexicographic order of `vote_pubkey` bytes.
 | `total_stake` | `u64` | 16 |
 | `_padding` | `[u8; 8]` | 24 |
 
-`version` is 2. `epoch` is the snapshot epoch used to derive the address.
+`version` is 1. `epoch` is the snapshot epoch used to derive the address.
 `total_stake` is the sum of `delegated_stake` across all entries. Padding
-bytes in both the header and entries **MUST** remain zero for version 2.
+bytes in both the header and entries **MUST** remain zero for version 1.
 
 | Entry field | Type | Byte offset |
 |-------------|------|-------------|
@@ -176,7 +176,7 @@ data and use `u16::MAX` for the signer index. The fields contain:
 - `bls_signer_index`: the index in the canonical Alpenglow BLS validator set for
   `E + 1`, constructed as specified in [BLS Signer Indices]. Index zero has the
   highest eligible stake. Write `u16::MAX` for an entry outside that signer set.
-- `_padding`: 10 bytes that remain zero for version 2.
+- `_padding`: 10 bytes that remain zero for version 1.
 - `bls_pubkey_compressed`: the vote state's 48-byte compressed BLS public key,
   or 48 zero bytes if it has no BLS key.
 - `pending_delegator_rewards`: the pending block-revenue rewards for delegators
@@ -200,7 +200,7 @@ data and use `u16::MAX` for the signer index. The fields contain:
   Publish `[0, 0, 0]` when the vote state has no registered location, including
   formats without the field. This proposal does not activate location
   registration or change validator eligibility.
-- `_padding_tail`: four bytes that remain zero for version 2.
+- `_padding_tail`: four bytes that remain zero for version 1.
 
 These collector fields are historical metadata, not a new payment rule.
 Inflation collector lookup continues to use live vote-account state under
@@ -479,11 +479,6 @@ and changing collector lookup remain separate work. This format does not
 serialize complete vote accounts or replace live stake balances.
 
 ## Backwards Compatibility
-
-Publication starts with version 2 at feature activation. Version 1 was an
-unactivated draft with 264-byte entries and two additional fields, the latest
-vote and root slot. Readers of archived prototype data can identify that
-layout by its version. The vote account continues to hold both live values.
 
 This introduces a new account format and owner address under a feature gate.
 It changes no existing account layout, sysvar, RPC method, or reward rule.
