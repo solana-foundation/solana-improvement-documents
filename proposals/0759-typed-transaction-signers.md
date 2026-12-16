@@ -216,6 +216,13 @@ fee payer, a writable or readonly signer, or occupy any other role an Ed25519
 signer can. Typed signer addresses are ordinary system-owned accounts, so no
 changes to the System Program are required.
 
+### Entry hashing
+
+Entries commit to their transactions through a Merkle tree whose leaves are
+transaction signatures. For v2 transactions, each typed signature contributes
+only its `signature` field as a leaf, analogous to the 64-byte signature of an
+Ed25519 signer today. Its `scheme`, `bump` and `public_key` are not hashed.
+
 ### Cost model and fees
 
 Each typed signature counts as one signature for the per-signature
