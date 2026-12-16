@@ -1,0 +1,388 @@
+---
+simd: '0772'
+title: Post-Quantum Consensus Safety
+authors:
+  - Charlie Li
+  - Ashwin Sekar
+category: Standard
+type: Core
+status: Draft
+created: 2026-10-16
+feature:
+  - Enable attaching an ML-DSA-44 public key to a vote account
+    <feature-key>
+  - Require an ML-DSA-44 public key for VAT eligibility
+    <feature-key>
+  - Enable post-quantum finalization votes
+    <feature-key>
+---
+
+## Summary
+
+This proposal adds an opt-in post-quantum finality signal to Alpenglow.
+Validators register ML-DSA-44 public keys and broadcast signed finalization
+votes after replaying blocks that Alpenglow has directly finalized. The same
+signers must represent at least 60% of all admitted stake in both the block's
+epoch and the next epoch. If an epoch lacks a direct post-quantum proof,
+verifiers stop reporting post-quantum finality for subsequent epochs.
+
+## Dependencies
+
+- **[SIMD-0326] Alpenglow** defines direct finalization and the block ancestry
+  used by the additional voting rule.
+- **[SIMD-0357] Alpenglow Validator Admission Ticket** defines how the
+  participating validator set is selected for each epoch.
+- **[SIMD-0701] Vote Account v5** defines the vote-account state required for
+  key registration.
+- **[FIPS 204] Module-Lattice-Based Digital Signature Standard** defines
+  ML-DSA-44 key generation, signing, and verification.
+
+[SIMD-0326]: ./0326-alpenglow.md
+[SIMD-0357]: ./0357-alpenglow_validator_admission_ticket.md
+[SIMD-0701]: ./0701-vote-account-v5.md
+[FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
+
+## Motivation
+
+Alpenglow uses BLS signatures in consensus certificates and Ed25519 signatures
+for validator identities and vote-account authority. A break in these
+signature schemes would undermine the corresponding authentication guarantees.
+Exchanges and off-ramps could use a separate finality signal before crediting
+deposits or releasing funds.
+
+The goal is for at most one block per slot to be post-quantum finalized and
+for all post-quantum finalized blocks to lie on one chain. The safety claim
+depends on authenticated epoch stake and key records, a bound on Byzantine
+stake, and a safe transition between epoch stake sets.
+
+This proposal addresses finality safety only.
+Notably it does not guarantee liveness or that the scheduled leader produced
+the block that was post-quantum finalized in each slot.
+
+These properties are left for a future proposal.
+
+## New Terminology
+
+- **Post-quantum finalization vote.** An ML-DSA-44 signature by a validator
+  over a commitment to a specific slot and block ID.
+- **Direct post-quantum proof.** A set of valid post-quantum finalization votes
+  for one slot and block ID that meets both epoch stake thresholds.
+- **Directly post-quantum finalized block.** A block with a direct
+  post-quantum proof and at least one verified direct post-quantum proof in
+  every preceding epoch since voting activation.
+- **Post-quantum finalized block.** A directly post-quantum finalized block
+  or an ancestor of one.
+
+## Detailed Design
+
+### Registering an ML-DSA-44 public key
+
+The new `VoteInstruction::RegisterMlDsa44Pubkey` instruction lets the
+authorized withdrawer register or replace the vote account's ML-DSA-44
+public key. The Vote Program stores the key in a separate account at a
+program-derived address (PDA).
+
+#### Instruction data
+
+The proposed discriminant is `21u32`, following `UpdateLocation` at index
+`20` in [SIMD-0674]. The instruction encodes a fixed-size byte array
+immediately after the four-byte discriminant.
+
+| Offset | Bytes | Field | Encoding |
+|---|---|---|---|
+| 0 | 4 | `discriminant` | Little-endian `u32`, hex `15 00 00 00` |
+| 4 | 1,312 | `public_key` | `[u8; 1312]` as encoded by [FIPS 204] |
+
+The encoded instruction is 1,316 bytes. The key has no length prefix.
+When the registration feature is active, the Vote Program must allow
+decoding 1,316 bytes for this variant, exceeding the 1,232-byte limit
+described in [SIMD-0648]. Short input or an inactive feature returns
+`InvalidInstructionData`. As with other vote instructions, the decoder
+ignores trailing bytes.
+
+#### Instruction accounts
+
+| Index | Access | Account |
+|---|---|---|
+| 0 | Read-only | Vote account |
+| 1 | Writable | ML-DSA-44 registration PDA |
+| 2 | Signer | Vote account's authorized withdrawer |
+| 3 | Writable, signer | System account funding rent exemption |
+| 4 | Read-only | System Program |
+
+The authorized withdrawer may also fund the registration. In that case,
+indices 2 and 3 reference the same account.
+
+#### Registration procedure
+
+1. The operator uses client tooling to generate an ML-DSA-44 keypair
+   following [FIPS 204] and keeps the signing key on the validator or its
+   signer.
+2. The client derives the canonical PDA under the Vote Program ID using
+   the ordered seeds `[vote_account_address, b"ML-DSA-44"]`. The first
+   seed is the vote account's 32-byte address.
+3. The client builds a v1 transaction ([SIMD-0385]) to fit the full
+   instruction. The authorized withdrawer signs with its Ed25519 key.
+   A separate funding account, if used, also signs. The client submits
+   the signed transaction.
+4. The Vote Program checks that it owns account 0, decodes the instruction,
+   and verifies that the vote account is initialized with `VoteStateV5` or
+   a compatible later version. It checks that account 2 matches the stored
+   `authorized_withdrawer` and that indices 2 and 3 have signer privileges.
+5. The Vote Program derives the PDA from account 0 and rejects a mismatch
+   at index 1. For a new registration, it accepts an empty, System-owned
+   account, including a prefunded PDA. It invokes the System Program to
+   transfer any rent shortfall from account 3, allocate 1,312 bytes, and
+   assign the PDA to the Vote Program, signing for the PDA with the
+   canonical bump. For an existing registration, it checks Vote Program
+   ownership and an exact data length of 1,312 bytes.
+6. The Vote Program writes the public key at offset 0 of the PDA. Repeating
+   the instruction with the same key is idempotent.
+7. The value takes effect at the same cadence as existing leader schedule or
+   vote account fields. A value set during epoch E is read at the start of epoch
+   E + 1 for use in epoch E + 2.
+
+[SIMD-0385]: ./0385-transaction-v1.md
+[SIMD-0648]: ./0648-loaderv3-unbounded-instruction-data.md
+[SIMD-0674]: https://github.com/solana-foundation/solana-improvement-documents/pull/674
+
+### Requiring a key for VAT eligibility
+
+Once the admission feature flagis active, VAT selection requires a valid
+ML-DSA-44 registration.
+
+At the boundary into epoch `E`, when constructing the admitted set for epoch
+`E + 1`:
+
+- Validators must exclude all vote accounts that do not have a valid ML-DSA-44
+  registration
+- Validators must apply all existing eligbility filters
+- Validators then rank these eligble validators and follow the VAT procedure
+  outlined in [SIMD-0357]
+
+### Casting a post-quantum finalization vote
+
+Once the vote feature flag is active, an admitted validator must broadcast a
+post-quantum finalization vote for a block after all of the following hold.
+
+1. The validator has observed direct Alpenglow finalization for that block.
+   This requires a fast-finalization certificate or the combination of
+   certificates required for slow finalization under [SIMD-0326].
+2. The validator has successfully replayed the block identified by the
+   finalized slot and block ID.
+3. If the validator has previously cast a post-quantum finalization vote,
+   the block is the same as or a descendant of its last such block. The
+   validator verifies the parent links by block ID in the parent block marker.
+
+#### Post-quantum finalization vote layout
+
+Post-quantum finalization votes are sent over the existing Alpenglow socket
+via QUIC datagrams.
+
+Votes use a new version (2) of the consensus message envelope. Given the large
+size of the ML-DSA-44 signature, each vote is sent as three fragments:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | version (2) |
+| 1 | 1 | chunk |
+| 2 | 2 | shred version (u16) |
+| 4 | 8 | slot (u64) |
+| 12 | 32 | block ID |
+| 44 | 32 | vote account address |
+| 76 | `N` | signature bytes for the chunk |
+
+| Chunk | Signature bytes | `N` |
+|---|---|---|
+| 0 | `[0, 1080)` | 1,080 |
+| 1 | `[1080, 2160)` | 1,080 |
+| 2 | `[2160, 2420)` | 260 |
+
+A fragment MUST be exactly `76 + N` bytes for its chunk.
+
+The signature MUST be ML-DSA-44 ([FIPS 204]) over the version, slot, block
+ID, and vote account address, concatenated in that order.
+
+### Verifying a direct post-quantum proof
+
+Clients can opt in to collecting and verifying votes. For a block in epoch
+`E`, verify each signature against the ML-DSA-44 key registered for `E`.
+Let `S` be the set of distinct vote accounts that signed the same slot and
+block ID and appear in both `E` and `E + 1` with the same key.
+
+Let `stake(E, S)` be the sum of the weights of accounts in `S` in epoch `E`.
+Let `total(E)` be **all** admitted stake in `E`, including accounts outside
+the intersection and accounts that did not vote.
+
+```text
+5 * stake(E, S) >= 3 * total(E)
+5 * stake(E + 1, S) >= 3 * total(E + 1)
+```
+
+Each account contributes once to each tally, using the weight from the
+corresponding record. For example, if each epoch has 100 units of stake and
+91 units carry over, the signers must still represent at least 60 units in
+each epoch. A proof with 60 units in `E` and 59 in `E + 1` fails.
+
+### Reporting finality across epochs
+
+Verification starts at the activation of post-quantum voting feature flag.
+Verifiers assume the current vote account set and keys as trusted.
+
+If the verifier lacks a direct post-quantum proof for any epoch, it must
+withhold post-quantum finality for **all subsequent epochs**. It retains the
+last verified result. Only a direct post-quantum proof for a slot in the
+missing epoch can fill the gap. If that proof arrives late, the verifier
+can process pending epochs in order. If the epoch never produces a direct
+post-quantum proof, reporting stops indefinitely.
+
+The intention is that any epoch without a direct post-quantum proof could
+have been compromised. Thus the stake information and ML-DSA-44 public keys
+it generates for the next epoch cannot be trusted.
+
+The verifier can also report ancestors of a directly post-quantum finalized
+block after checking their parent links. Possible interfaces include a
+Geyser notification and a dedicated RPC commitment level.
+
+### Safety proof
+
+**Claim.** Any two blocks that honest verifiers accept as post-quantum
+finalized lie on one chain. If they occupy the same slot, they are identical.
+This is the safety property of [Alpenglow v1.1, §2.9, Theorem 1] applied
+to post-quantum finality.
+
+Assume a common trusted starting state, deterministic replay, unforgeable
+ML-DSA-44 signatures, and block IDs that commit to a unique parent chain.
+For each record, count the stake of all validators that could violate the
+ancestry rule in either of the two epochs that use it, including those with
+compromised ML-DSA-44 keys. Their combined weight must be strictly less than
+20% of that record's admitted stake. The adversary may forge Ed25519 and
+BLS signatures.
+
+**Proof.** Start with the common record for the activation epoch. Given a
+common record for `E`, two direct post-quantum proofs in `E` each cover at
+least 60% of its stake. Their signers overlap by at least
+`60% + 60% - 100% = 20%`, so an honest validator signed both. Its ancestry
+check places both blocks on one chain. Replaying either history gives the
+same selection at the start of `E`, establishing a common record for
+`E + 1` by induction.
+
+For proofs in adjacent epochs, the second tally of the earlier proof and
+the first tally of the later proof use that same record.
+
+| Proof for a block in | Stake in E | Stake in E + 1 | Stake in E + 2 |
+|---|---|---|---|
+| E | ≥ 60% | ≥ 60% | |
+| E + 1 | | ≥ 60% | ≥ 60% |
+
+The same overlap argument gives an honest signer of both blocks. Since
+slots increase from parent to child, the later block descends from the
+earlier one. This holds for any pair of proofs across the boundary,
+including proofs received late.
+
+For blocks farther apart, the reporting rule supplies a direct post-quantum
+proof in every intervening epoch. Applying the adjacent argument successively
+puts both blocks and all their ancestors on one chain. Strictly increasing
+slots give at most one block per slot.
+
+[Alpenglow v1.1, §2.9, Theorem 1]: https://github.com/rogerANZA/Alpenglow-White-Paper/blob/main/Alpenglow-v1.1.pdf
+
+### Edge Cases
+
+- If either record is unavailable, the verifier must wait. If the accounts
+  eligible in both epochs represent less than 60% in either, a direct
+  post-quantum proof is impossible even with unanimous participation.
+- In order to satisfy rule 3 of post-quantum finalization voting, validators
+  must keep track of their latest vote durably across restarts. If lost a
+  validator must not cast a post quantum finalization vote until it sees a
+  directly post-quantum finalized block.
+
+### Validator Components Affected
+
+| Component | Impact |
+|---|---|
+| Vote Program | Adds key registration and program-derived key storage. |
+| VAT selection | Checks registrations and records keys and stake weights. |
+| Consensus and networking | Signs, broadcasts, and verifies votes. |
+| Restart handling | Restores signing history and verified epoch progress. |
+| RPC and Geyser | May expose the last verified result. |
+
+## Alternatives Considered
+
+- **Put the ML-DSA-44 Pubkey in the Vote Account** As this is a rather large
+  pubkey, this could create performance concerns during bank hash calculations.
+  Furthermore, this enshrines ML-DSA-44, while the PDA approach offers flexibility
+  should a different scheme be desirable in the future.
+- **Count only the block epoch's stake.** With 100 units of admitted stake
+  in each epoch, replacing 9 units lets two conflicting quorums share only
+  11 units. Each could include those 11 Byzantine units, 40 distinct honest
+  units, and 9 units leaving or joining the set. Requiring 60% in both
+  epochs rules out this case.
+- **Sign every Alpenglow vote with ML-DSA-44.** This would cover earlier
+  voting stages but adds larger signatures and overhead to each of those
+  messages. Additionally a future proposal for Quantumglow will use hash based
+  signatures to avoid the overhead while retianing post-quantum security and
+  liveness.
+- **Put post-quantum votes on chain.** This would give verifiers a durable
+  source for votes but add transaction bandwidth, execution, and
+  ledger storage costs.
+- **Use another post-quantum signature scheme.** Other schemes offer
+  different key sizes, signature sizes, and verification costs. However
+  ML-DSA-44 is standardized in FIPS 204.
+
+## Impact
+
+Validator operators generate and register a key before admission enforcement
+and configure their validator to use it when voting begins. Operators must
+complete registration before the VAT feature gate activates.
+
+Applications that depend on the new signal opt in through a client
+that verifies and tracks it.
+
+Each post-quantum finalization vote adds an additional bandwidth overhead per
+slot - roughly 2,420-byte ML-DSA-44 signature plus message metadata and
+transport overhead.
+
+## Security Considerations
+
+The signer must use secure key generation and storage and a reviewed
+implementation of FIPS 204. Signing instances for the same validator,
+including failover instances, must share or recover the same durable
+signing record. Verifiers should bound the resources spent on malformed or
+duplicate messages.
+
+The registration process depends on Ed25519 authorizations at the moment.
+Registrations must occur before a break in elliptical curves for the trust
+assumptions. Future proposals will secure vote / stake accounts with post
+quantum schemes.
+
+Post-quantum finality only attests to agreement on a chain.
+Applications still depend on the signature schemes used to authorize
+transactions and other state changes on that chain.
+
+## Drawbacks
+
+Stake movement, key rotation, lack of VAT fees can prevent an entire epoch
+from reaching both thresholds. A permanent gap halts the post-quantum
+signal even if every validator votes in subsequent epochs. Ordinary
+Alpenglow finalization can continue.
+
+This adds a second signing and verification path, epoch key records, and
+operator key management. A full post-quantum Alpenglow upgrade may replace
+this path and require another migration.
+
+## Backwards Compatibility
+
+Registration and enforcing the VAT admission rule are not backwards compatible.
+
+Activating post-quantum voting is backwards compatible.
+This change is feature gated purely for ordering, we should not start reporting
+post-quantum finalizations until enough stake has registered and updated.
+
+## Conformance
+
+Run a community cluster through the three feature activations. Check that
+clients agree on registration authorization, VAT eligibility, the epoch in
+which a key takes effect, and the stake weight and public key used for each
+vote. Exercise both paths to direct Alpenglow finalization and verify that
+votes are only cast after replay.
