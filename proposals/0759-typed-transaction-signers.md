@@ -14,56 +14,52 @@ extends: SIMD-0385
 
 ## Summary
 
-Introduce a v2 transaction format with typed signatures, allowing transaction
-signers, including the fee payer, to authorize a transaction with signature
-schemes other than Ed25519, such as post-quantum signature schemes. Each typed
-signature carries its scheme identifier, a bump, the signer's public key and
-the signature inline. The signer's 32-byte address is derived from these
-values, so signature verification remains stateless and Solana's message
-structure, address format and program ABI are unchanged.
+Introduce a v2 transaction format with typed signatures, enabling transaction
+signing with signature schemes other than Ed25519, with ML-DSA-44 as the first
+additional signature scheme. For schemes other than Ed25519, a typed signer's
+address is derived from its scheme, public key and bump, which are carried
+inline with its signature, so signature verification remains stateless, and
+the message format and program ABI are unchanged.
 
 ## Motivation
 
-Solana programs can already verify post-quantum signatures efficiently (see
-[Vector](https://github.com/blueshift-gg/vector)), so users can hold funds in
-post-quantum wallets: program derived addresses whose assets can only be moved
-upon verification of a post-quantum signature. However, every transaction
-still requires an Ed25519 fee payer.
+Solana transactions are currently tightly coupled to the security and liveness
+of Ed25519. While PDA wallets with alternative signature schemes, including
+several post-quantum ones (see
+[Vector](https://github.com/blueshift-gg/vector)), are already viable today,
+the transactions that access them still fully depend upon an Ed25519 fee payer
+for liveness.
 
 ### Attacks against Ed25519 fee payers
 
 An attacker able to forge a fee payer's signature has every privilege the
-fee payer's owner has, and can:
+fee payer's owner has, including the ability to:
 
 - **Drain** the fee payer by transferring its lamports to an address of their
   choosing.
 - **Brick** the fee payer by using the System Program to assign it to another
   owner or allocate data to it. The account is then no longer a valid fee
   payer and its lamports can no longer be moved by the System Program.
-- **Grief buffers** created or controlled by the fee payer. Post-quantum
-  signatures and proofs are frequently staged in buffer accounts across
-  multiple transactions. Where a buffer's authority or rent recipient is an
-  Ed25519 key, the attacker can overwrite it, close it and claim its rent, or
-  front-run its use.
+- **Grief** accounts or buffers created or controlled by the fee payer.
+  Post-quantum signatures and proofs are frequently staged in buffer accounts
+  across multiple transactions. Where a buffer's authority or rent recipient is
+  an Ed25519 key, the attacker can overwrite it, close it and claim its rent,
+  or front-run its use.
 
-A post-quantum wallet's assets cannot be stolen this way, but the wallet can
-only be used through transactions with an Ed25519 fee payer, including those
-of relayers acting on the user's behalf. An attacker can drain or brick every
-such fee payer as soon as it is funded, and steal or grief any lamports, rent
-or buffers the wallet directs to it. The user's assets are safe, but frozen:
-post-quantum wallets are only as live as the Ed25519 fee payers they depend
-upon.
+Such attacks cannot steal a post-quantum wallet's assets, but can prevent its
+owner from accessing them. The result is a liveness failure: post-quantum PDA
+wallets are only as live as the fee payers they depend upon.
 
 ### Scope
 
-This proposal closes this denial of service by introducing typed signers:
-32-byte addresses that commit to a signature scheme and public key, are
-authorized directly by signature verification, and can pay fees. It is not a
-goal of this proposal to:
+This proposal decouples transaction signing from Ed25519 by introducing typed
+signers: 32-byte addresses that commit to a signature scheme and public key,
+are authorized directly by signature verification, and can pay fees. It is not
+a goal of this proposal to:
 
 - Support every signature scheme. ML-DSA-44 is proposed as the standardized
-  post-quantum scheme most practical within 8,192-byte transactions, with
-  others left to future proposals (see
+  post-quantum scheme most practical within current and projected transaction
+  size limits, with others left to future proposals (see
   [Other signature schemes](#other-signature-schemes)).
 - Support the composition of signature schemes, such as hybrid or multi-scheme
   signatures. Composability is already available at the program level, either
@@ -72,32 +68,18 @@ goal of this proposal to:
   moving funds to typed signer addresses, and the migration of accounts whose
   keys are already compromised is left to future proposals.
 
-## Dependencies
-
-This proposal depends on the following:
-
-- **[SIMD-0385]: Transaction V1 Format**
-
-    The v2 transaction format is the v1 format with typed signatures.
-
-- **[Transaction ID discussion] (#763)**
-
-    v2 transactions cannot be identified by their first signature. The
-    replacement transaction identifier and entry commitment it proposes MUST
-    be active before this proposal is activated.
-
-[SIMD-0385]: https://github.com/solana-foundation/solana-improvement-documents/pull/385
-
 ## New Terminology
 
 - **Signature scheme**: A signature algorithm with a fixed public key length
   and a fixed signature length, identified by a one-byte scheme identifier.
-- **Typed signer**: An address derived from a signature scheme identifier, a
-  bump and a public key, whose signing authority is granted by a valid
-  signature under that scheme.
-- **Typed signature**: An entry in the `Signatures` array of a v2 transaction,
-  carrying a scheme identifier alongside its signature and, for schemes other
-  than Ed25519, the bump and public key of its signer.
+- **Typed signer**: A signer of a v2 transaction under a given signature
+  scheme, whose signing authority is granted by a valid signature under that
+  scheme. An Ed25519 typed signer's address is its public key, while that of
+  any other scheme is derived from its scheme identifier, a bump and its public
+  key.
+- **Typed signature**: An element of the `TypedSignatures` array of a v2
+  transaction, carrying a scheme identifier alongside its signature and, for
+  schemes other than Ed25519, the bump and public key of its signer.
 
 ## Detailed Design
 
@@ -123,46 +105,47 @@ specified in [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), with an
 empty context string. Pre-hashed variants (HashML-DSA) are not supported.
 
 This proposal's feature gate enables v2 transactions with schemes `0x00` and
-`0x01`.
-Additional schemes MAY be introduced by future proposals, each activated by
-its own feature gate.
+`0x01`. Additional schemes MAY be introduced by future proposals, each
+activated by its own feature gate.
 
 ### Typed signer addresses
 
-For schemes other than Ed25519, the address of a typed signer is:
+For schemes other than Ed25519, the address of a typed signer is the program
+derived address of the System Program with the seeds `"typed-signer"`,
+`scheme`, `sha256(public_key)` and `bump`:
 
-```rust
-create_program_address(
-    &[b"typed-signer", &[scheme], &sha256(public_key), &[bump]],
-    &system_program::ID,
+```text
+address = sha256(
+    "typed-signer" ||
+    scheme ||
+    sha256(public_key) ||
+    bump ||
+    SYSTEM_PROGRAM_ID ||
+    "ProgramDerivedAddress"
 )
 ```
 
-That is, `sha256("typed-signer" || scheme || sha256(public_key) || bump ||
-system_program::ID || "ProgramDerivedAddress")`, which MUST NOT be a valid
-Ed25519 curve point. The public key is hashed so the seed fits within the
-32-byte seed length limit.
+where `||` denotes byte concatenation and `SYSTEM_PROGRAM_ID` is the 32-byte
+System Program address. `address` MUST NOT be a valid Ed25519 curve point. The
+public key is hashed so the seed fits within the 32-byte seed length limit of
+program derived addresses.
 
 The address is 32 bytes and commits to its scheme and public key. No program
 can sign for it via `invoke_signed`, as a program can only sign for addresses
-derived from its own program ID, and the System Program does not sign for
-derived addresses.
+derived from its own program ID; the System Program does not currently sign
+for derived addresses, and should a signature scheme ever be compromised,
+enabling it to do so would provide a convenient path to asset recovery.
 
 #### Why the address must be off-curve
 
-An account does not record which key, or which kind of key, controls it. Any
-address is authorized solely by a valid signature for it in the transaction.
-If a typed signer address were a valid Ed25519 curve point, it would also be a
-valid Ed25519 public key. An adversary able to compute Ed25519 discrete
-logarithms, precisely the adversary post-quantum schemes defend against, could
-then recover its Ed25519 private key and sign for it with scheme `0x00`,
-bypassing the typed signer entirely. An off-curve address has no Ed25519
-private key.
-
-As with program derived addresses, roughly half of all derivations land
-on-curve, so a bump is iterated until an off-curve address is found. The bump
-is carried inline so that validators verify a single derivation rather than
-searching for one.
+An account does not record which key or scheme controls it; any address is
+authorized solely by a valid signature in the transaction. If a typed signer
+address were also a valid Ed25519 curve point, its authorization could be
+overloaded by Ed25519. Although no one is expected to know its discrete
+logarithm barring a break in Ed25519, as a matter of cryptographic hygiene
+typed signer addresses are kept off-curve, so that each address has exactly
+one means of authorization and its security rests solely upon its own scheme
+and the preimage and collision resistance of SHA-256.
 
 Signers SHOULD use the canonical bump, being the largest bump in `[0, 255]`
 that yields an off-curve address, as returned by `find_program_address`, so
@@ -179,42 +162,44 @@ xi = sha256("solana-ml-dsa-44-key-derive-v1" || seed)
 (public_key, private_key) = ML-DSA.KeyGen_internal(xi)
 ```
 
-where `ML-DSA.KeyGen_internal` is Algorithm 6 of FIPS 204. Every step from
-seed to address is then a fixed, deterministic function, so should ML-DSA-44
-ever be broken, the owner of an address can prove knowledge of the seed
-behind it, for example with a STARK, without revealing the seed. This
-derivation is not enforced by validators.
+where `ML-DSA.KeyGen_internal` is Algorithm 6 of FIPS 204. A common
+derivation lets a seed be restored to the same address in any wallet, and
+makes every step from seed to address a fixed, deterministic function, so the
+owner of an address could prove knowledge of its seed should ML-DSA-44 ever be
+broken. Validators cannot enforce this derivation, as a public key reveals
+nothing about how it was generated.
 
 ### Transaction format
 
 A v2 transaction is a v1 transaction, as specified by SIMD-0385, with a
-`VersionByte` of `130` and typed signatures. Every field other than
-`Signatures` is encoded and sanitized as in v1. `Signatures` holds
-`num_required_signatures` entries, each encoded as follows:
+`VersionByte` of `130` and its `Signatures` field replaced by
+`TypedSignatures`. Every other field is encoded and sanitized as in v1.
+`TypedSignatures` holds `num_required_signatures` typed signatures, each
+encoded as follows:
 
-```rust
-struct TypedSignature {
-    scheme: u8,
-    bump: [u8; BUMP_LEN],
-    public_key: [u8; PK_LEN],
-    signature: [u8; SIG_LEN],
-}
+```text
+typed_signature = scheme       (1 byte)
+               || bump         (BUMP_LEN bytes)
+               || public_key   (PK_LEN bytes)
+               || signature    (SIG_LEN bytes)
 ```
 
-The scheme prefix determines the length of each entry, so an Ed25519 entry is
-`scheme || signature`. As in v1, the offset of the `Signatures` field is
-determined by parsing the message.
+The scheme prefix determines the length of each typed signature, so an Ed25519
+typed signature is `scheme || signature`. As with `Signatures` in v1, the
+offset of the `TypedSignatures` field is determined by parsing the message.
 
-A v2 transaction MUST NOT exceed 8,192 bytes. It fails sanitization if:
+A v2 transaction has the same maximum size as a v1 transaction (see
+[Transaction size](#transaction-size)). A v2 transaction fails sanitization
+if:
 
-- Any entry's scheme is unknown or not active.
-- The entries do not end exactly at the end of the transaction.
+- Any typed signature's `scheme` is unknown or not active.
+- The typed signatures do not end exactly at the end of the transaction.
 
 ### Signature verification
 
 Every signature signs the message, being the portion of the transaction prior
-to the `Signatures` field, as in SIMD-0385. For each `Signatures[i]`, sigverify
-reads the scheme prefix and:
+to the `TypedSignatures` field, as in SIMD-0385. For each
+`TypedSignatures[i]`, sigverify reads the scheme prefix and:
 
 - For scheme `0x00`, verifies the Ed25519 signature using `Addresses[i]` as the
   public key, unchanged from SIMD-0385.
@@ -235,41 +220,29 @@ changes to the System Program are required.
 
 Each typed signature counts as one signature for the per-signature
 transaction fee and the cost model's signature cost, regardless of scheme.
-This avoids a disincentive to migrate to post-quantum fee payers and keeps the
-cost model simple. Pricing signatures by their scheme's verification cost is
-left to a follow-up proposal.
-
-### Transaction identifiers
-
-A transaction has historically been identified by its first signature. This
-does not work for v2 transactions, as a randomized scheme such as ML-DSA allows
-a transaction to be validly signed many times over. A replacement identifier
-for all transactions, and how entries commit to v2 transactions, are proposed
-separately in the [Transaction ID discussion], which this proposal depends on.
-
-[Transaction ID discussion]: https://github.com/solana-foundation/solana-improvement-documents/discussions/763
+As ML-DSA-44 verification is typically faster than Ed25519 verification, the
+existing signature cost already covers its compute. This does not account for
+the bandwidth costs of larger signatures and public keys; however, bandwidth is
+a function of transaction size as a whole, not its signature scheme, so this
+is deemed orthogonal and left to a separate future proposal.
 
 ### Transaction size
 
 An Ed25519 typed signature takes 65 bytes, one more than in v1, and an
 ML-DSA-44 typed signature takes 3,734 bytes. A v2 transaction with a single
-ML-DSA-44 fee payer therefore leaves approximately 4.4 KB for the message
-within its 8,192-byte limit, compared with approximately 360 bytes within the
-4,096-byte limit of v1.
-
-The v2 limit is independent of the v1 limit, so v2 does not depend on
-[SIMD-0742], which proposes the same limit for v1.
-
-[SIMD-0742]: https://github.com/solana-foundation/solana-improvement-documents/pull/742
+ML-DSA-44 fee payer therefore leaves approximately 360 bytes for the message
+under the current 4,096-byte limit, and approximately 4.4 KB under the
+8,192-byte limit proposed by SIMD-0742. This proposal does not depend on
+SIMD-0742, but is significantly more useful with it.
 
 ## Alternatives Considered
 
 ### Other signature schemes
 
-Other standardized post-quantum schemes either have unstable specifications or
-leave little room for a message:
+Other standardized post-quantum schemes either have unstable specifications,
+leave little room for a message, or are stateful:
 
-| Algorithm | Public key | Signature | Left for message |
+| Algorithm | Public key | Signature | Left for message (8,192 B) |
 | --- | ---: | ---: | ---: |
 | FN-DSA-512 | 897 B | 666 B | ~6.6 KB |
 | ML-DSA-65 | 1,952 B | 3,309 B | ~2.9 KB |
@@ -278,28 +251,18 @@ leave little room for a message:
 | SLH-DSA-128f | 32 B | 17,088 B | None |
 | XMSS-SHA2_10_256 | 64 B | 2,500 B | ~5.6 KB |
 
-FN-DSA-512, standardized from Falcon-512, would leave the most room, but its
-standardization as FIPS 206 is not yet final, and its encoding and parameters
-may still change. The larger ML-DSA and SLH-DSA parameter sets leave little
-room for a message, particularly with multiple signers, or do not fit at all.
-These MAY be introduced by future proposals, once FIPS 206 is final or
-alongside further transaction size increases.
+FN-DSA-512, derived from Falcon-512, would leave the most room, but is not yet
+standardized, as FIPS 206 is not final, making it risky to enshrine in the
+protocol.
 
-Stateful hash-based schemes, such as XMSS and LMS as specified in NIST SP
-800-208, are small and rely only on the hash function, but each one-time key
-may only ever sign a single message. Reusing one, for example by restoring a
-backup, signing from two devices, or re-signing a transaction that failed to
-land, can allow signatures to be forged. Fee payers sign frequently, often
-from several devices and relayers, making them a poor fit.
-
-Stateful schemes are better suited to program derived address wallets, where
-the program records which one-time keys have been used on-chain. Such wallets
-currently roll back their key rotation whenever an action they authorize
-fails, leaving a broadcast signature for a key that remains in use. Recoverable
-CPI (`try_invoke_signed_v2`, see [discussion #755]) would allow the key
-rotation to be committed even if the action fails.
-
-[discussion #755]: https://github.com/solana-foundation/solana-improvement-documents/discussions/755
+Stateful hash-based schemes, such as XMSS and LMS, are small, but each key can
+only produce a limited number of signatures. Once a signer has expended all of
+its key's leaves, it must move to new keys, which requires onchain state that
+records which keys are currently usable and can be updated. This would make
+signature verification state dependent (see
+[Typed signer accounts](#typed-signer-accounts)). As such, stateless schemes
+are simpler to implement today. Stateful schemes MAY be revisited in a
+future proposal.
 
 ### Typed signer accounts
 
@@ -309,9 +272,6 @@ signature carried in the transaction. This makes signature verification state
 dependent: signer metadata could differ between forks, block producers could
 only safely resolve against a finalized bank, and stateless relayers as well as
 remote and historical signature verification would no longer be possible.
-Address lookup tables deliberately exclude signers for the same reason.
-Carrying the public key inline costs more bytes, but bandwidth becomes cheaper
-over time while state dependence does not.
 
 ### Omitting the signer address from the wire format
 
@@ -320,8 +280,7 @@ a separate wire format could omit it, with validators reconstructing the full
 message before signature verification, much as v0 transactions are expanded.
 This splits the wire format from the signed message, requiring every
 validator, relayer, RPC provider and parser to reconstruct the message before
-it can be verified or inspected, to save 32 bytes per typed signer. Larger
-transaction sizes address the same need directly.
+it can be verified or inspected, to save 32 bytes per typed signer.
 
 ### Elligator 2 address derivation
 
@@ -336,9 +295,8 @@ address = Elligator2'(sha256("typed-signer" || scheme || public_key))
 
 yields an address that is always off-curve, removing the bump and the search
 for it. Verification costs about the same as for a program derived address, as
-both reduce to a single field exponentiation. The map is 4-to-1, as `r`, `-r`
-and `±1/(2r)` yield the same point, losing 1 to 2 bits of collision and
-preimage resistance compared with program derived addresses.
+both reduce to a single field exponentiation, but loses 1 to 2 bits of
+collision and preimage resistance compared with program derived addresses.
 
 Program derived addresses are used instead because they already exist.
 `create_program_address` and `find_program_address` are available in every
@@ -367,14 +325,14 @@ signature digest recursion.
 ## Impact
 
 Users can hold funds in, and pay fees from, accounts that are not vulnerable to
-Ed25519 forgery. Programs require no changes, as typed signers are presented to
-programs as ordinary signers.
+Ed25519-specific attacks.
 
 Wallets, SDKs and transaction parsers must support the v2 format to construct
 and parse transactions with typed signatures. Validators must implement the
 signature verification and address derivation of each active scheme. RPC
-providers and indexers must support the transaction identifiers of the
-[Transaction ID discussion].
+providers and indexers should no longer assume that a transaction's first
+signature is a 64-byte Ed25519 signature, or that it uniquely identifies the
+transaction.
 
 ## Security Considerations
 
@@ -389,19 +347,17 @@ address, which fails verification. A public key may derive more than one valid
 address through non-canonical bumps, but as each is controlled by the same
 key, this does not weaken security.
 
-Typed signers do not protect existing Ed25519 accounts. Users must migrate
-funds to typed signer addresses to benefit from them.
-
 ## Drawbacks
 
 Post-quantum signatures and public keys are significantly larger than Ed25519
-signatures, increasing bandwidth and storage costs per transaction.
-Post-quantum signature verification may also be more expensive than Ed25519
-verification, while being charged the same.
+signatures, increasing bandwidth and storage costs per transaction without
+being charged more (see [Cost model and fees](#cost-model-and-fees)).
 
 ## Backwards Compatibility
 
 Legacy, v0 and v1 transactions remain unchanged, including their encoding and
-size limits. Account addresses, account locking, program derived addresses, CPI
-and the program ABI remain unchanged. Programs relying on standard signer
-privileges require no modifications.
+size limits. Ed25519 signers remain usable in legacy, v0 and v1 transactions,
+as well as in v2 transactions through scheme `0x00`, while signers of other
+schemes can only sign v2 transactions. Account addresses, account locking,
+program derived addresses, CPI and the program ABI remain unchanged. Programs
+relying on standard signer privileges require no modifications.
