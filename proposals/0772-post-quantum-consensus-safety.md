@@ -113,6 +113,20 @@ ignores trailing bytes.
 The authorized withdrawer may also fund the registration. In that case,
 indices 2 and 3 reference the same account.
 
+#### Registration PDA account data
+
+The Vote Program owns the registration PDA. Its data is exactly 1,316 bytes.
+The account discriminant `PQF1` identifies the first post-quantum finalization
+key format, which stores an ML-DSA-44 public key.
+
+| Offset | Bytes | Field | Encoding |
+|---|---|---|---|
+| 0 | 4 | `discriminant` | Little-endian `u32` `0x31465150` (hex `50 51 46 31`) |
+| 4 | 1,312 | `public_key` | `[u8; 1312]` as encoded by [FIPS 204] |
+
+The Vote Program supplies the account discriminant when it writes the PDA.
+The instruction discriminant `21u32` selects the registration operation.
+
 #### Registration procedure
 
 1. The operator uses client tooling to generate an ML-DSA-44 keypair
@@ -133,12 +147,13 @@ indices 2 and 3 reference the same account.
 5. The Vote Program derives the PDA from account 0 and rejects a mismatch
    at index 1. For a new registration, it accepts an empty, System-owned
    account, including a prefunded PDA. It invokes the System Program to
-   transfer any rent shortfall from account 3, allocate 1,312 bytes, and
+   transfer any rent shortfall from account 3, allocate 1,316 bytes, and
    assign the PDA to the Vote Program, signing for the PDA with the
    canonical bump. For an existing registration, it checks Vote Program
-   ownership and an exact data length of 1,312 bytes.
-6. The Vote Program writes the public key at offset 0 of the PDA. Repeating
-   the instruction with the same key is idempotent.
+   ownership, the exact 1,316-byte length, and the `PQF1` discriminant.
+   A failed check aborts the update with the existing data intact.
+6. The Vote Program writes `PQF1` at offset 0 and the public key at offset 4.
+   Repeating the instruction with the same key is idempotent.
 7. The value takes effect at the same cadence as existing leader schedule or
    vote account fields. A value set during epoch E is read at the start of epoch
    E + 1 for use in epoch E + 2.
@@ -149,17 +164,18 @@ indices 2 and 3 reference the same account.
 
 ### Requiring a key for VAT eligibility
 
-Once the admission feature flagis active, VAT selection requires a valid
+Once the admission feature flag is active, VAT selection requires a valid
 ML-DSA-44 registration.
 
 At the boundary into epoch `E`, when constructing the admitted set for epoch
 `E + 1`:
 
-- Validators must exclude all vote accounts that do not have a valid ML-DSA-44
-  registration
-- Validators must apply all existing eligbility filters
-- Validators then rank these eligble validators and follow the VAT procedure
-  outlined in [SIMD-0357]
+- Validators must exclude a vote account unless its canonical registration
+  PDA is owned by the Vote Program, has exactly 1,316 bytes of data, and
+  starts with `PQF1`. They read the ML-DSA-44 key at offset 4.
+- Validators must apply all existing eligibility filters.
+- Validators then rank the eligible validators and follow the VAT procedure
+  outlined in [SIMD-0357].
 
 ### Casting a post-quantum finalization vote
 
@@ -406,3 +422,7 @@ clients agree on registration authorization, VAT eligibility, the epoch in
 which a key takes effect, and the stake weight and public key used for each
 vote. Exercise both paths to direct Alpenglow finalization and verify that
 votes are only cast after replay.
+
+Check the exact PDA bytes after registration and key rotation. Verify that
+an unknown discriminant or an incorrect data length causes both the update
+and the VAT eligibility check to fail.
