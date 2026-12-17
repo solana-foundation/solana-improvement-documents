@@ -342,12 +342,9 @@ bump, and an average of two derivations when an address is first found.
 ### A v1 configuration bit
 
 Typed signatures could instead be enabled by a bit of the v1
-`TransactionConfigMask`. However, configuration bits request optional behaviour,
-while typed signatures change the encoding of the `Signatures` field. A parser
-unaware of the bit would misread every signature, and transactions with and
-without the bit would need separate rules wherever signatures are parsed. A new
-version makes the encoding explicit, so a parser either supports v2 or rejects
-it, and v1 is unchanged.
+`TransactionConfigMask`. However, configuration bits set transaction
+parameters in 4-byte values, which neither match the semantics of typed
+signatures nor fit the data they require.
 
 ### Signature verification precompiles
 
