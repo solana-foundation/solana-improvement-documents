@@ -181,8 +181,8 @@ syntax, serialized like the existing variants):
 UpdateLocation { x: i32, y: i32, z: i32 }   // ECEF meters
 ```
 
-- The vote account's authorized voter for the current epoch MUST be a
-  signer of the instruction.
+- The vote account's authorized withdrawer MUST be a signer of the
+  instruction.
 - The runtime MUST fail the instruction unless the coordinates pass
   the validity check above; a vote account therefore never holds an
   invalid location.
@@ -231,7 +231,7 @@ Instruction data (16 bytes):
 
 Accounts:
   0 [writable]  vote account
-  1 [signer]    authorized voter
+  1 [signer]    authorized withdrawer
 ```
 
 Trailing bytes after the 16 bytes above are ignored, as for every other
@@ -251,10 +251,8 @@ account is not modified.
 4. Deserialize the vote state. The account MUST be a valid 3762-byte
    Vote Account v4 or a valid Vote Account v5; anything else fails.
    Error: `InvalidAccountData`.
-5. Look up the authorized voter for the current epoch with the existing
-   authorized-voter lookup, which also purges expired entries. That
-   voter MUST be a signer of the instruction. Error:
-   `MissingRequiredSignature` (and the lookup's own errors, as today).
+5. Check that the vote account's authorized withdrawer is a signer of
+   the instruction. Error: `MissingRequiredSignature`.
 6. Check that the coordinates are a valid location. Error:
    `InvalidArgument`.
 7. If the account is a Vote Account v4, convert it to Vote Account v5 as
@@ -263,10 +261,9 @@ account is not modified.
 9. Store the vote state through the existing `set_state` path, including
    its writable and ownership checks, with their errors as today.
 
-On success the account is a Vote Account v5 with the new location, and the
-purge from step 5 is saved. This holds whether or not the account was
-already a Vote Account v5, so `location` is not necessarily the only field
-that changes. The usual compute budget applies.
+On success the account is a Vote Account v5 with the new location. If it
+was already a Vote Account v5, only `location` changes. The usual compute
+budget applies.
 
 ### Mandatory registration
 
@@ -421,7 +418,7 @@ Registering a location converts the vote account to Vote Account v5.
   responsibility of the consuming leader schedule design.
 - **Authenticity and replay protection** come from the existing vote
   account machinery: `UpdateLocation` is an ordinary signed
-  transaction, and only the authorized voter can change the stored
+  transaction, and only the authorized withdrawer can change the stored
   location.
 - **Precision is intentionally coarse.** Meter-level coordinates
   reveal no more than existing gossip IP addresses already do; a
@@ -475,8 +472,9 @@ These MUST include the following scenarios and edge cases at a minimum:
 on uninitialized accounts, on vote accounts older than v4, on
 Vote Account v4 (with and without a BLS key, with the wrong account
 length) and on Vote Account v5, with fewer than two accounts, with each
-error in the step list, with trailing instruction data, and checking
-that the authorized-voter purge is persisted, including on an account
-that was already Vote Account v5. A local cluster ledger will activate
+error in the step list, with trailing instruction data, signed by the
+authorized voter instead of the authorized withdrawer, and checking that
+only `location` changes on an account that was already Vote Account v5.
+A local cluster ledger will activate
 both gates and show the active validator set before and after
 `enforce_validator_location_registration`.
