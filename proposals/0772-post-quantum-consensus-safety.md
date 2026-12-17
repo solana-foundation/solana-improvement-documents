@@ -119,8 +119,9 @@ indices 2 and 3 reference the same account.
    following [FIPS 204] and keeps the signing key on the validator or its
    signer.
 2. The client derives the canonical PDA under the Vote Program ID using
-   the ordered seeds `[vote_account_address, b"ML-DSA-44"]`. The first
-   seed is the vote account's 32-byte address.
+   the ordered seeds `[vote_account_address, b"pq_finalization_vote_pubkey"]`.
+   The first seed is the vote account's 32-byte address. The second
+   identifies the public key used to verify post-quantum finalization votes.
 3. The client builds a v1 transaction ([SIMD-0385]) to fit the full
    instruction. The authorized withdrawer signs with its Ed25519 key.
    A separate funding account, if used, also signs. The client submits
@@ -177,31 +178,50 @@ post-quantum finalization vote for a block after all of the following hold.
 #### Post-quantum finalization vote layout
 
 Post-quantum finalization votes are sent over the existing Alpenglow socket
-via QUIC datagrams.
+via QUIC datagrams, in version 2 of the consensus message envelope. Each
+vote's 2,420-byte ML-DSA-44 signature is split across three chunks.
 
-Votes use a new version (2) of the consensus message envelope. Given the large
-size of the ML-DSA-44 signature, each vote is sent as three fragments:
+Fields are packed with no padding.
 
-| Offset | Size | Field |
-|---|---|---|
-| 0 | 1 | version (2) |
-| 1 | 1 | chunk |
-| 2 | 2 | shred version (u16) |
-| 4 | 8 | slot (u64) |
-| 12 | 32 | block ID |
-| 44 | 32 | vote account address |
-| 76 | `N` | signature bytes for the chunk |
+| Offset | Size | Field | Type | Description |
+|---|---|---|---|---|
+| 0 | 1 | `version` | `u8` | MUST equal `2` |
+| 1 | 1 | `chunk_index` | `u8` | MUST equal `0`, `1`, or `2` |
+| 2 | 2 | `shred_version` | `u16` (le) | Voter's shred version |
+| 4 | 8 | `slot` | `u64` (le) | Slot of the block being finalized |
+| 12 | 32 | `block_id` | `[u8; 32]` | Double Merkle root of the block |
+| 44 | 32 | `vote_account` | `[u8; 32]` | Voter's vote account address |
+| 76 | | `signature_chunk` | `[u8]` | Signature bytes for `chunk_index` |
 
-| Chunk | Signature bytes | `N` |
-|---|---|---|
-| 0 | `[0, 1080)` | 1,080 |
-| 1 | `[1080, 2160)` | 1,080 |
-| 2 | `[2160, 2420)` | 260 |
+Each `chunk_index` MUST correspond an exact number of bytes in `signature_chunk`:
 
-A fragment MUST be exactly `76 + N` bytes for its chunk.
+| `chunk_index` | `signature_chunk` |
+|---|---|
+| 0 | `[0, 1080)` |
+| 1 | `[1080, 2160)` |
+| 2 | `[2160, 2420)` |
 
-The signature MUST be ML-DSA-44 ([FIPS 204]) over the version, slot, block
-ID, and vote account address, concatenated in that order.
+Receivers MUST drop a chunk that is not exactly 76 bytes plus its signature
+bytes, or whose `shred_version` differs from their own. Chunks are
+reassembled by `slot`, `block_id`, and `vote_account`.
+
+#### Signature
+
+The signature is pure ML-DSA-44 ([FIPS 204]) with context string
+`ALPENGLOW_PQF` (13 ASCII bytes) over the following message `M`:
+
+| Offset | Size | Field | Type |
+|---|---|---|---|
+| 0 | 8 | `slot` | `u64` (le) |
+| 8 | 32 | `block_id` | `[u8; 32]` |
+
+The signature is then chunked into the `signature_chunk` of votes as
+detailed above.
+
+Note: normal Alpenglow votes also include the `shred_version` as part of the
+signature. Post-quantum finalization votes do not need this - the requirement
+was to differentiate in case of a hard fork cluster restart, however we would
+never perform a cluster restart that rolls back a post-quantum finalized block.
 
 ### Verifying a direct post-quantum proof
 
