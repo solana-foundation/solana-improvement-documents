@@ -100,9 +100,11 @@ key and signature lengths:
 | `0x01` | ML-DSA-44 | 1 B | 1,312 B | 2,420 B |
 
 Ed25519 carries no bump or public key, as an Ed25519 signer's address is its
-public key. ML-DSA-44 signatures are verified with ML-DSA.Verify as
-specified in [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), with an
-empty context string. Pre-hashed variants (HashML-DSA) are not supported.
+public key. ML-DSA-44 signatures are produced with ML-DSA.Sign and verified
+with ML-DSA.Verify as specified in
+[FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), with the typed signer
+address as the context string (see [Signing context](#signing-context)).
+Pre-hashed variants (HashML-DSA) are not supported.
 
 This proposal's feature gate enables v2 transactions with schemes `0x00` and
 `0x01`. Additional schemes MAY be introduced by future proposals, each
@@ -126,9 +128,13 @@ address = sha256(
 ```
 
 where `||` denotes byte concatenation and `SYSTEM_PROGRAM_ID` is the 32-byte
-System Program address. `address` MUST NOT be a valid Ed25519 curve point. The
-public key is hashed so the seed fits within the 32-byte seed length limit of
-program derived addresses.
+System Program address. The public key is hashed so the seed fits within the
+32-byte seed length limit of program derived addresses.
+
+`address` MUST be off-curve, as determined by the same check that
+`create_program_address` uses to reject derived addresses: `address` is
+on-curve if and only if it decompresses successfully as a compressed Edwards-Y
+point. If the derived address is on-curve, signature verification MUST fail.
 
 The address is 32 bytes and commits to its scheme and public key. No program
 can sign for it via `invoke_signed`, as a program can only sign for addresses
@@ -153,6 +159,24 @@ that funds are not split across addresses. Validators MUST accept any bump
 that yields an off-curve address matching the signer's address and are not
 required to check canonicality.
 
+#### Signing context
+
+Typed signatures MUST be produced and verified with the 32-byte typed signer
+address as the signing context. For ML-DSA-44, this is the context string
+`ctx` of ML-DSA.Sign and ML-DSA.Verify (Algorithms 2 and 3 of FIPS 204):
+
+```text
+signature = ML-DSA.Sign(private_key, message, ctx = address)
+valid     = ML-DSA.Verify(public_key, message, signature, ctx = address)
+```
+
+A single public key derives a distinct address for every bump that yields an
+off-curve address. Using the address as the context delineates between these
+uses of the same key, so a signature produced for one address is never valid
+for another address derived from the same public key with a different bump. It
+also separates Solana transaction signatures from any other use of the same
+key.
+
 #### Key derivation
 
 Wallets SHOULD derive ML-DSA-44 keys from a 32-byte secret seed as follows:
@@ -171,10 +195,10 @@ nothing about how it was generated.
 
 ### Transaction format
 
-A v2 transaction is a v1 transaction, as specified by SIMD-0385, with a
-`VersionByte` of `130` and its `Signatures` field replaced by
-`TypedSignatures`. Every other field is encoded and sanitized as in v1.
-`TypedSignatures` holds `num_required_signatures` typed signatures, each
+The v2 transaction format is identical to the v1 format, as specified by
+SIMD-0385, except that its `VersionByte` is `130` and its `Signatures` field is
+replaced by `TypedSignatures`. Every other field is encoded and sanitized as in
+v1. `TypedSignatures` holds `num_required_signatures` typed signatures, each
 encoded as follows:
 
 ```text
@@ -204,17 +228,19 @@ to the `TypedSignatures` field, as in SIMD-0385. For each
 - For scheme `0x00`, verifies the Ed25519 signature using `Addresses[i]` as the
   public key, unchanged from SIMD-0385.
 - For any other scheme:
-  1. Derives the typed signer address from `scheme`, `bump` and `public_key`,
-     and checks that it is off-curve and equal to `Addresses[i]`.
-  2. Verifies `signature` over the message using `public_key` under `scheme`.
+  1. Derives the typed signer address from `scheme`, `bump` and `public_key`.
+     If the address is on-curve or not equal to `Addresses[i]`, signature
+     verification MUST fail.
+  2. Verifies `signature` over the message using `public_key` under `scheme`,
+     with `Addresses[i]` as the signing context.
 
 Verification requires no account state, so each signature can be verified
 independently and in parallel, by any party, at any time, against any fork.
 
-Once verified, typed signers are ordinary signers. A typed signer MAY be the
-fee payer, a writable or readonly signer, or occupy any other role an Ed25519
-signer can. Typed signer addresses are ordinary system-owned accounts, so no
-changes to the System Program are required.
+Once verified, typed signers are ordinary signers. A validator MUST allow a
+typed signer to be the fee payer, a writable or readonly signer, or to occupy
+any other role an Ed25519 signer can. Typed signer addresses are ordinary
+system-owned accounts, so no changes to the System Program are required.
 
 ### Entry hashing
 
