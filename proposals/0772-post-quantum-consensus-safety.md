@@ -242,9 +242,10 @@ never perform a cluster restart that rolls back a post-quantum finalized block.
 ### Verifying a direct post-quantum proof
 
 Clients can opt in to collecting and verifying votes. For a block in epoch
-`E`, verify each signature against the ML-DSA-44 key registered for `E`.
-Let `S` be the set of distinct vote accounts that signed the same slot and
-block ID and appear in both `E` and `E + 1` with the same key.
+`E`, verify each signature using the vote account's ML-DSA-44 key for `E`.
+
+Let `S` be the set of distinct vote account addresses admitted in both
+`E` and `E + 1` with a valid vote for that slot and block ID.
 
 Let `stake(E, S)` be the sum of the weights of accounts in `S` in epoch `E`.
 Let `total(E)` be **all** admitted stake in `E`, including accounts outside
@@ -311,10 +312,12 @@ the first tally of the later proof use that same record.
 | E | ≥ 60% | ≥ 60% | |
 | E + 1 | | ≥ 60% | ≥ 60% |
 
-The same overlap argument gives an honest signer of both blocks. Since
-slots increase from parent to child, the later block descends from the
-earlier one. This holds for any pair of proofs across the boundary,
-including proofs received late.
+The two proofs share at least 20% of the stake in `E + 1` by vote account
+address. At least one honest account therefore voted for both blocks.
+Even if different keys signed those votes, the account's signing history
+binds both signers to the same chain. Since slots increase from parent to
+child, the later block descends from the earlier one. This also holds for
+proofs received late.
 
 For blocks farther apart, the reporting rule supplies a direct post-quantum
 proof in every intervening epoch. Applying the adjacent argument successively
@@ -387,10 +390,12 @@ including failover instances, must share or recover the same durable
 signing record. Verifiers should bound the resources spent on malformed or
 duplicate messages.
 
-The registration process depends on Ed25519 authorizations at the moment.
-Registrations must occur before a break in elliptical curves for the trust
-assumptions. Future proposals will secure vote / stake accounts with post
-quantum schemes.
+Registration and rotation rely on Ed25519 authorization. The initial
+trusted keys must be registered before Ed25519 becomes forgeable.
+Unauthorized key replacements count toward the Byzantine stake bound.
+Verifiers rely on honest signers to preserve voting history across
+rotations. Future proposals will address post-quantum authorization for
+vote and stake accounts.
 
 Post-quantum finality only attests to agreement on a chain.
 Applications still depend on the signature schemes used to authorize
@@ -398,7 +403,7 @@ transactions and other state changes on that chain.
 
 ## Drawbacks
 
-Stake movement, key rotation, lack of VAT fees can prevent an entire epoch
+Stake movement or insufficient funds for VAT can prevent an entire epoch
 from reaching both thresholds. A permanent gap halts the post-quantum
 signal even if every validator votes in subsequent epochs. Ordinary
 Alpenglow finalization can continue.
