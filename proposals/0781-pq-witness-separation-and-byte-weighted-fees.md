@@ -90,6 +90,28 @@ budget, 32 KiB loaded accounts, 64-tx `Entry` batches) confirms the baseline:
 | ML-DSA-44 2-sig | 7.9% | Yes | 0.0414 | 1,311.5 | 2.02x |
 | ML-DSA-44 3-sig | 7.3% | Yes | 0.0416 | 1,316.7 | 2.02x |
 
+### Independent Ledger-Growth Estimates
+
+Mikhaiel and Ghadafi ([arXiv:2611.34229][p1], Nov 25, 2026, Tables 6, 9, and
+13) model Solana's volume (283.89M daily transactions, ~400 TB baseline
+ledger) with signatures retained unpruned in ledger history:
+
+| Scheme | Sig Storage | Ledger Growth | Sig Payload / Slot | Median Verify |
+| --- | ---: | ---: | ---: | ---: |
+| ECDSA | 7.31 TB/yr | +0.87% | 0.095 MB | 32.77 us |
+| Falcon-512 | 67.88 TB/yr | +79.37% | 0.880 MB | 30.06 us |
+| ML-DSA-44 | 250.76 TB/yr | +316.36% | 3.252 MB | 46.18 us |
+
+Verification cost stays close to the classical baseline, while bytes grow by
+up to 34x. The PQ cost is dominated by wire, storage, and archival bytes, not
+compute, which is what witness separation and byte-weighted fees target.
+Migration urgency compounds this: Khattar et al. ([arXiv:2612.13694][p2], Dec
+8, 2026) extend a reusable ~21 s primed attack to Ed25519, so an n=37
+classically networked fleet could harvest ~4,114 at-rest keys/day.
+
+[p1]: https://arxiv.org/abs/2611.34229
+[p2]: https://arxiv.org/abs/2612.13694
+
 ### Three Concrete Failure Modes Before Mainnet Activation
 
 1. **Shred-Cap Block Starvation for 0.0414 SOL/slot (12.42 SOL/min):** Only
