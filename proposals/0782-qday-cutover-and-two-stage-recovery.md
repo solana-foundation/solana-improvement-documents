@@ -1,5 +1,5 @@
 ---
-simd: 'XXXX'
+simd: '0782'
 title: Q-Day Cutover and Two-Stage Recovery Verify
 authors:
   - 0xNyk (Vardek / Builderz)
