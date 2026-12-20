@@ -93,6 +93,14 @@ Raising the shared v1/v2 ceiling from 8,192 to 12,288 bytes unblocks 1-signer
 2-ML-DSA-44 + Ed25519 transitions, and 3-signer ML-DSA-44 multisigs for the
 February 2027 mainnet rollout.
 
+Independent academic benchmarks reach the same boundary. Mikhaiel and Ghadafi
+([arXiv:2611.34229][p1], Nov 25, 2026, Section 5) find that the 1,232 B
+legacy/v0 limit cannot hold Falcon-512 (1,552 B pk+sig) or ML-DSA-44 (3,732 B
+pk+sig), and that the 4,096 B v1 limit leaves only 364 B after a single
+ML-DSA-44 signer.
+
+[p1]: https://arxiv.org/abs/2611.34229
+
 ### Live Edgenet Empirical Proof (Prepared-Key PQ Multisigs)
 
 Even when programs avoid native 3,734-byte inline public keys by caching
