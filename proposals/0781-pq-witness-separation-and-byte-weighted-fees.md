@@ -351,6 +351,44 @@ leaf_hash(tx_index, sig) = SHA256(
   5,000 TPS DeFi blocks (**96.8% to 98.3%** on pure PQ spam entries) and
   **82.4% lower JSON-hex RPC egress**.
 
+#### 5.1 Slot-Scoped PQ Pubkey Deduplication (Optional Wire Optimization)
+
+Within a single 200ms slot, real Solana mainnet traffic exhibits 48.83% mean
+signer repetition (51.08% median, 56.97% p90, 60.57% max across 28 contiguous
+finalized slots `483,852,704..=483,852,731`, 8,596 non-vote transactions, 0
+vote transactions). To reduce live Turbine bandwidth without adding cross-slot
+state, the `EntryWitnessBundle` MAY carry an append-only per-scheme
+`PqPubkeyTableDelta` and replace repeated inline PQ public keys with 2-byte
+`u16` little-endian indices (`IndexedPqWitness`):
+
+- **Table delta:**
+  `[scheme: u8][base_index: u16 LE][delta_count: u16 LE][pk_0..]`, strictly
+  unique, bounded at `MAX_PUBKEY_TABLE_ENTRIES = 4,096` per scheme per slot,
+  and reset at every 200ms slot boundary.
+- **Indexed witness:** `[scheme: u8][bump: u8][table_index: u16 LE][sig]`
+  (saves 1,310 B per repeated ML-DSA-44 signer and 895 B per repeated
+  FN-DSA-512 signer).
+- **Commitment:** `witness_root` binds `SHA256(DOMAIN_PUBKEY_TABLE || delta)`
+  alongside `indexed_witnesses`. Duplicate keys, out-of-range indices, and
+  unreferenced keys MUST fail block validation.
+- **Fee invariance:** Byte-weighted witness fees and
+  `SIGNATURE_WITNESS_BYTE_COST` MUST continue pricing each transaction's
+  uncompressed inline witness size so fees remain independent of intra-slot
+  transaction ordering.
+- **Verified mainnet impact (200ms slots, 5,000 TPS):**
+  - **FN-DSA-512 (`0x02`):** -28.97% witness bytes, -17.98% total slot wire
+    bytes, 32:32 Turbine drops from 270.65 to 222.02 Mbps (166.52 Mbps at
+    32:16 FEC), 32,768-shred ceiling rises +21.92% (59,485 to 72,525 TPS),
+    776.16 us/slot Rust `--release` codec overhead (0.39% of a 200ms slot).
+  - **ML-DSA-44 (`0x01`):** -17.78% witness bytes, -14.15% total slot wire
+    bytes, 32:32 Turbine drops from 503.28 to 432.06 Mbps (324.04 Mbps at
+    32:16 FEC), 32,768-shred ceiling rises +16.49% (31,980 to 37,255 TPS),
+    2,018.41 us/slot Rust `--release` codec overhead (1.01% of a 200ms slot).
+
+The reference Rust codec, verifier, unit tests, and 28-slot mainnet benchmark
+corpus are reproducible in
+[0xNyk/solana-pq-pubkey-dedup](https://github.com/0xNyk/solana-pq-pubkey-dedup).
+
 ### Measured Results (Before vs. After Fix)
 
 | Profile | CU/Tx (Before->After) | Fee (Before->After) | 60M CU% (After) |
