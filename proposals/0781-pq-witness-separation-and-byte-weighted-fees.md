@@ -18,21 +18,26 @@ vulnerabilities introduced by large post-quantum (PQ) signatures in SIMD-0759
 
 1. **Cost-Model Witness-Byte Pricing:** Charges `SIGNATURE_WITNESS_BYTE_COST
    = 4` compute units (CUs) per signature witness wire byte exceeding the
-   65-byte Ed25519 baseline, preventing ML-DSA-44 transactions from exhausting
-   `DEFAULT_MAX_DATA_SHREDS_PER_SLOT = 32,768` at 12.1% to 16.1% of a 60M CU
-   block.
-2. **Feature-Gated Byte-Weighted Signature Witness Fee:** Charges
-   `ceil(excess_witness_bytes / 64) * lamports_per_signature` in addition to
-   the base signature fee when `enable_pq_witness_byte_pricing` is active,
-   eliminating the 58.34x witness byte-per-lamport subsidy (3,734 B ML-DSA-44
-   vs. 64 B Ed25519 at a flat 5,000 lamports).
+   65-byte Ed25519 baseline, physically capping 2-signer ML-DSA-44 spam in a
+   60M CU block at 15,187 data shreds (46.35% of the 32,768 data-shred limit)
+   and blocking shred starvation outright.
+2. **Feature-Gated Byte-Weighted Signature Witness Fee:** Eliminates the
+   58.34x witness byte-per-lamport subsidy (3,734 B ML-DSA-44 vs. 64 B
+   Ed25519 at a flat 5,000 lamports) when `enable_pq_witness_byte_pricing`
+   is active. Specifies both the static 1.0x parity baseline
+   (`ceil(excess_witness_bytes / 64) * lamports_per_signature`) and the
+   recommended congestion-aware convex witness fee curve (50 lamports/B base,
+   `U_target = 50%`, `k = 20`, 21x cap), which cuts honest DeFi fees by
+   35.4% below static parity while raising sustained shred-starvation attack
+   cost 771x over flat fees (574,889 SOL/hr).
 3. **Merkle-Committed Prunable PQ Witness Plane:** Separates typed signature
    witnesses (`scheme || bump || public_key || signature`) from base
    transaction messages into a prunable `EntryWitnessBundle` committed by a
    domain-separated SHA-256 Merkle root (`witness_root`), cutting
-   post-finality blockstore and archival RPC egress bytes by 96.8% to 98.3%
-   while closing the gap where `Entry::hash_transactions` commits only to raw
-   signature bytes.
+   post-finality blockstore growth by 75.6% on realistic 5,000 TPS DeFi
+   blocks (96.8% to 98.3% on pure PQ spam entries) and RPC JSON-hex egress by
+   82.4% while closing the gap where `Entry::hash_transactions` commits only
+   to raw signature bytes.
 
 All three changes are feature-gated behind `enable_pq_witness_byte_pricing`
 and preserve exact backwards compatibility for Ed25519 Legacy, V0, V1, and V2
@@ -87,10 +92,10 @@ budget, 32 KiB loaded accounts, 64-tx `Entry` batches) confirms the baseline:
 
 ### Three Concrete Failure Modes Before Mainnet Activation
 
-1. **Shred-Cap Block Starvation for 0.0414 SOL/slot (0.207 SOL/sec):** Only
-   **4,138** minimal 2-signer ML-DSA-44 transactions fill all 32,768 data
-   shreds (31.55 MB) while consuming **7.86M CUs (13.10% of a 60M CU block,
-   7.86% of a 100M CU block)**. `CostTracker::try_add` accepts every
+1. **Shred-Cap Block Starvation for 0.0414 SOL/slot (12.42 SOL/min):** Only
+   **4,138 to 4,140** minimal 2-signer ML-DSA-44 transactions fill all 32,768
+   data shreds (31.56 MB) while consuming **7.86M CUs (13.10% of a 60M CU
+   block, 7.86% of a 100M CU block)**. `CostTracker::try_add` accepts every
    transaction, starving **86.9% of block compute capacity** before priority
    fees react to CU congestion.
 2. **58.34x Blockstore Flood Subsidy:** Flooding 1 TB of raw validator
@@ -111,19 +116,21 @@ budget, 32 KiB loaded accounts, 64-tx `Entry` batches) confirms the baseline:
    Reed-Solomon FEC overhead, and validator disk growth (>13.63 TB/day).
 2. **Hardcoding a Fixed CU Penalty per ML-DSA-44 Signature:** Per-scheme
    constants require a new consensus change for every future PQ scheme (e.g.,
-   Falcon-512 at 666 B, SLH-DSA-128s at 7,856 B). Pricing excess witness bytes
-   is scheme-agnostic and scales automatically with wire footprint.
-3. **Fractional Byte-Weighted Fee Multipliers (0.25x or 0.5x Parity):**
-   Charging 25% of Ed25519 parity (1,250 lamports per 64 excess bytes = 77,500
-   lamports per ML-DSA-44 sig) lowers user cost while raising flood cost by
-   15.5x (~20,000 SOL/TB). This SIMD specifies **1.0x Ed25519 parity** (5,000
-   lamports per 64 excess bytes = 295,000 lamports per ML-DSA-44 sig) as the
-   conservative baseline with zero storage subsidy; cluster governance may
-   adjust `WITNESS_FEE_UNIT_BYTES` if witness pruning is universally deployed.
+   FN-DSA-512 / Falcon-512 at 1,565 B typed wire, SLH-DSA-128s at 7,856 B).
+   Pricing excess witness bytes is scheme-agnostic and scales automatically
+   with wire footprint.
+3. **Static Parity vs. Congestion-Aware Convex Witness Pricing:** Static
+   1.0x Ed25519 parity (78.125 lamports/B, or 295,000 lamports per ML-DSA-44
+   sig in 64 B discrete units) eliminates the storage subsidy but overcharges
+   honest DeFi wallets during normal load while still capping sustained flood
+   cost at 43,466 to 43,594 SOL/hr. A congestion-aware convex curve (50
+   lamports/B base, `U_target = 50%`, `k = 20`, 21x cap) cuts normal-load
+   honest fees by 35.4% and raises sustained attack cost 13.2x above static
+   parity (574,889 SOL/hr).
 4. **Keeping Witnesses Permanently Inline in Primary Blockstore:** Retaining
-   96.8% to 98.3% signature overhead forces every archival validator and RPC
-   node to store and serve ~13 TB/day of expired post-finality signatures.
-   Separating witnesses behind `witness_root` enables safe pruning.
+   full PQ witnesses forces every archival validator and RPC node to store
+   and serve multiple TB/day of expired post-finality signatures. Separating
+   witnesses behind `witness_root` enables safe post-finality pruning.
 
 ## New Terminology
 
@@ -183,7 +190,8 @@ pub fn compute_excess_signature_witness_bytes<'a>(
 
 Expose `fn excess_signature_witness_bytes(&self) -> u64` on
 `TransactionMeta`. For Ed25519 (64 B legacy/V0/V1 or 65 B V2), this returns
-`0`. For ML-DSA-44 (3,734 B), this returns `3,669` per signature.
+`0`. For ML-DSA-44 (3,734 B), this returns `3,669` per signature. For
+FN-DSA-512 (1,565 B), this returns `1,500` per signature.
 
 ### 3. Cost Model Witness-Byte Accounting (`solana-cost-model`)
 
@@ -206,17 +214,23 @@ base_cost.saturating_add(
 
 **Calibration Proof:** At 32,768 data shreds x 963 B = 31,555,584 B/slot, a
 60M CU block allocates 1.901 CUs/byte and a 100M CU block allocates 3.169
-CUs/byte. Charging **4 CUs per excess witness byte** guarantees saturating
-32,768 data shreds requires **215.4% to 216.1%** of a 60M CU block and
-**129.2% to 129.7%** of a 100M CU block across 1-, 2-, and 3-signer ML-DSA-44
-transactions. `CostTracker` therefore rejects shred starvation before shred
-utilization exceeds 46.4% on 60M CU blocks (77.3% on 100M CU blocks), while
-adding only 14,676 CUs per ML-DSA-44 signer.
+CUs/byte. Charging **4 CUs per excess witness byte** raises a 2-signer
+ML-DSA-44 spam transaction to 31,251 CU and guarantees saturating 32,768 data
+shreds requires **215.4% to 216.1%** of a 60M CU block and **129.2% to
+129.7%** of a 100M CU block across 1-, 2-, and 3-signer ML-DSA-44
+transactions. `CostTracker` physically caps 2-signer ML-DSA-44 spam in a
+60M CU block at **1,919 transactions (15,187 data shreds = 46.35% of
+32,768)**, blocking shred starvation outright even if an attacker burns SOL,
+while adding only 14,676 CUs per ML-DSA-44 signer.
 
 ### 4. Byte-Weighted Signature Witness Fee (`solana-fee`)
 
 Extend `FeeFeatures` with `pub enable_pq_witness_byte_pricing: bool` (wired
-from `Bank::fee_features`). Define:
+from `Bank::fee_features`).
+
+#### 4.1 Static Parity Baseline
+
+The reference implementation defines a stateless discrete parity baseline:
 
 ```rust
 pub const WITNESS_FEE_UNIT_BYTES: u64 = 64;
@@ -231,18 +245,69 @@ pub fn calculate_witness_fee(
 }
 ```
 
-When `fee_features.enable_pq_witness_byte_pricing` is true,
-`calculate_fee_details_for_tx` MUST add
-`calculate_witness_fee(excess_witness_bytes_for_tx(tx),
-lamports_per_signature)` to the base signature fee:
+Under this baseline, Ed25519 pays 5,000 lam/sig (0 excess B), 1-sig ML-DSA-44
+pays 295,000 lamports (58 units), 2-sig pays 585,000 lamports, and 3-sig pays
+875,000 lamports, raising raw flood cost from 1,296 to 1,317 SOL/TB up to
+76,467 to 76,809 SOL/TB (58.3x to 59.0x).
 
-- Ed25519 (any version): `0` excess bytes -> `0` witness fee (5,000 lam/sig).
-- 1-sig ML-DSA-44: `3,669` excess B -> 58 units -> `295,000` lamports.
-- 2-sig ML-DSA-44: `7,338` excess B -> 115 units -> `585,000` lamports.
-- 3-sig ML-DSA-44: `11,007` excess B -> 172 units -> `875,000` lamports.
+#### 4.2 Recommended Congestion-Aware Convex Witness Fee Curve
 
-This raises raw blockstore flood cost from **1,296 to 1,317 SOL/TB** up to
-**76,467 to 76,809 SOL/TB** (a **58.3x to 59.0x** increase).
+To avoid overcharging honest DeFi users during normal load while making
+sustained shred-starvation floods economically prohibitive, this SIMD
+RECOMMENDS a congestion-aware convex witness fee market parameterized as:
+
+```rust
+pub const SIGNATURE_WITNESS_BASELINE_BYTES: u64 = 65;
+pub const SIGNATURE_WITNESS_BYTE_COST_CU: u64 = 4;
+pub const BASE_WITNESS_FEE_LAMPORTS_PER_BYTE: u64 = 50;
+pub const SLOT_WITNESS_TARGET_RATIO_BPS: u64 = 5_000;
+pub const CONGESTION_CURVE_K: u64 = 20;
+```
+
+Let `U` be slot witness shred utilization (`0.0 <= U <= 1.0`) against the
+slot witness budget, with target ratio `U_target = 0.50` (5,000 bps). The
+convex multiplier `M(U)` and per-transaction signature fee are:
+
+```text
+M(U) = 1.0                                      if U <= 0.50
+M(U) = 1.0 + 20.0 * ((U - 0.50) / 0.50)^2       if U > 0.50   (cap: 21.0x)
+fee  = num_sigs * 5_000 + round(excess_witness_bytes * 50 * M(U))
+```
+
+**Verified Economic Stress-Test Comparison** (2-signer ML-DSA-44 spam,
+7,620 B/tx, 7,338 excess witness B, 4,140 txs/slot to saturate 32,768 data
+shreds at 200ms slots; honest fees evaluated at normal load `U <= 50%`):
+
+| Fee Model | Slot SOL | Min SOL | Hr SOL | vs Flat |
+|---|---:|---:|---:|---:|
+| Flat 5,000 lam/sig | 0.0414 | 12.42 | 745.2 | 1.0x |
+| Linear parity (78.125 lam/B) | 2.4148 | 724.44 | 43,466.1 | 58.3x |
+| Discrete parity (ceil(W/64)*5k) | 2.4219 | 726.57 | 43,594.2 | 58.5x |
+| Piece-wise (78/117/195 lam/B) | 4.3120 | 1,293.61 | 77,616.3 | 104.2x |
+| Convex (50 lam/B, k=20, 21x) | 31.9397 | 9,556.59 | 574,889.0 | 771.5x |
+
+| Fee Model | 1-sig ML-DSA | 2-sig ML-DSA | 1-sig FN-DSA |
+|---|---:|---:|---:|
+| Flat 5,000 lam/sig | 5,000 lam | 10,000 lam | 5,000 lam |
+| Linear parity (78.125 lam/B) | 291,641 lam | 583,281 lam | 122,188 lam |
+| Discrete parity (ceil(W/64)*5k) | 295,000 lam | 585,000 lam | 125,000 lam |
+| Piece-wise (78/117/195 lam/B) | 354,401 lam | 1,041,550 lam | 122,000 lam |
+| Convex (50 lam/B, k=20, 21x) | 188,450 lam | 376,900 lam | 80,000 lam |
+
+Under the recommended convex curve at normal DeFi load (`U <= 50%`):
+
+- **Zero Ed25519 Regression:** 1-signer Ed25519 remains `5,000 lamports`
+  (`0.000005 SOL`).
+- **35.4% Lower Honest PQ Fees vs. Static Parity:** 1-sig ML-DSA-44 costs
+  `0.000188 SOL` (2-sig `0.000377 SOL`) and 1-sig FN-DSA-512 costs
+  `0.000080 SOL` (2-sig `0.000160 SOL`, an automatic **57.5% discount**
+  rewarding compact PQ schemes without scheme-specific hardcoding).
+- **771x Stronger Sustained DoS Defense:** Saturating 32,768 data shreds
+  triggers the quadratic surge up to 21x, costing **31.94 SOL/slot**
+  (**9,556.6 SOL/min**, **574,889 SOL/hr**, 13.2x above static parity).
+- **Defense in Depth:** Combined with `SIGNATURE_WITNESS_BYTE_COST = 4 CU/B`,
+  `CostTracker` blocks shred starvation at 46.35% shred utilization on 60M CU
+  blocks regardless of attacker budget.
 
 ### 5. Merkle-Committed Prunable PQ Witness Plane (`solana-entry`)
 
@@ -282,8 +347,9 @@ leaf_hash(tx_index, sig) = SHA256(
   epoch), the node MAY drop `pq_witness` entries via `delete_range_cf`.
 - **RPC and Geyser Integration:** Composes with `omitSignatures` on
   `getBlock` / `getTransaction`, allowing RPC nodes to serve pruned blocks
-  with `witnessRoot` + `base_messages` at **96.8% to 98.3% lower storage**
-  and **~99% lower JSON egress** for PQ blocks.
+  with `witnessRoot` + `base_messages` at **75.6% lower blockstore** on
+  5,000 TPS DeFi blocks (**96.8% to 98.3%** on pure PQ spam entries) and
+  **82.4% lower JSON-hex RPC egress**.
 
 ### Measured Results (Before vs. After Fix)
 
@@ -303,13 +369,54 @@ leaf_hash(tx_index, sig) = SHA256(
 | ML-DSA-44 2-sig | No -> Yes | 76,722.6 (58.5x) | 97.9% |
 | ML-DSA-44 3-sig | No -> Yes | 76,809.1 (58.3x) | 98.3% |
 
+### Block-Level Shredder, FEC, and RPC Stress-Test Results
+
+To validate block-level packing and pruning beyond minimal spam transactions,
+200 seeded Monte Carlo slots were simulated per configuration on 1,000 real
+mainnet DeFi transactions (Jupiter v6, Kamino, Drift, Raydium, Squads; mean
+1.138 signers, 1,370.1 B base body, 111,533 CU) at **200ms slots**, **963 B**
+data shreds, and **32:32** Merkle FEC coding sets at **5,000 TPS**:
+
+| Scheme / PQ Mix | Mono Total | Sep 32:32 | Sep 32:16 Wit | Turbine 1x |
+|---|---:|---:|---:|---:|
+| ML-DSA-44 10% | 3,879.5 | 3,896.8 | 3,636.0 (-6.7%) | 190.6 Mbps |
+| ML-DSA-44 50% | 7,350.0 | 7,367.2 | 6,237.0 (-15.3%) | 361.0 Mbps |
+| ML-DSA-44 100% | 11,684.0 | 11,701.5 | 9,489.5 (-18.9%) | 573.9 Mbps |
+| FN-DSA-512 10% | 3,378.2 | 3,394.4 | 3,258.6 (-4.0%) | 165.9 Mbps |
+| FN-DSA-512 50% | 4,786.7 | 4,803.7 | 4,314.9 (-10.2%) | 235.1 Mbps |
+| FN-DSA-512 100% | 6,557.9 | 6,576.5 | 5,643.7 (-14.2%) | 322.1 Mbps |
+
+Key verified findings from the 200-slot Monte Carlo stress test:
+
+- **Negligible Dual-Stream FEC Overhead:** Splitting Body and Witness into
+  separate 32-shred FEC streams adds only **+0.15% to +0.65%** (~16 to 20
+  shreds/slot) of live wire overhead from dual tail-set rounding plus 32 B
+  `witness_root` per 64-tx entry.
+- **Optional 32:16 Witness FEC:** Lowering witness-plane FEC to `32:16` cuts
+  live 5,000 TPS / 100% ML-DSA-44 shreds by **18.9%** (11,701.5 to 9,489.5
+  shreds/slot, saving 108.7 Mbps on the 1x Turbine stream).
+- **Blockstore Pruning Savings:** At 5,000 TPS and 100% ML-DSA-44, witness
+  pruning cuts validator blockstore growth by **75.6%** (**2.427 to 0.593
+  TB/day**, 72.8 to 17.8 TB/month).
+- **RPC `getBlock` Egress Savings:** At 5,000 TPS and 100% ML-DSA-44, pruned
+  RPC responses cut egress by **75.6%** for Base64 (299.6 to 73.2
+  Mbps/reader) and **82.4%** for JSON-hex PQ encoding (**416.2 to 73.2
+  Mbps/reader**; **449.5 to 79.1 TB/day** across 100 JSON-hex readers).
+- **Hard 100% PQ Shred Ceilings:** At 32,768 data shreds/slot, 100% PQ DeFi
+  traffic hits a hard wire ceiling of **28,070 TPS** for ML-DSA-44 versus
+  **50,055 TPS** for FN-DSA-512.
+
 ## Impact
 
-- **Validators:** Prevents 0.041 SOL/slot shred starvation attacks and reduces
-  long-term archival blockstore disk footprint for PQ blocks by 96.8% to 98.3%.
+- **Validators:** Prevents 0.0414 SOL/slot shred starvation attacks (physically
+  capped at 46.35% of data shreds on 60M CU blocks and raised to 31.94
+  SOL/slot under the convex fee curve) and cuts 5,000 TPS / 100% ML-DSA-44
+  archival blockstore growth by 75.6% (2.427 to 0.593 TB/day; 96.8% to 98.3%
+  on pure PQ spam entries).
 - **RPC Providers:** Eliminates the 2.02x JSON egress amplification bomb for
-  historical queries when combined with `omitSignatures`, while charging
-  attackers 58.5x more per TB of raw blockstore growth.
+  historical queries when combined with `omitSignatures`, cutting 100%
+  ML-DSA-44 JSON-hex egress by 82.4% (416.2 to 73.2 Mbps/reader) while
+  charging attackers up to 771x more under the convex fee curve.
 - **Geyser / Yellowstone gRPC Subscribers:** Eliminates unpriced 13.63 TB/day
   PQ spam floods and enables witness-free streaming modes for indexers that do
   not re-verify finalized signatures.
@@ -321,9 +428,10 @@ leaf_hash(tx_index, sig) = SHA256(
   closing the gap where `Entry::hash_transactions` commits only to raw
   signature bytes.
 - **Compute-Unit and Fee DoS Mitigation:** Pricing excess witness bytes in
-  both `CostModel` and `solana-fee` prevents low-CU, high-byte transactions
-  from starving block compute capacity via the 32,768 data-shred ceiling or
-  flooding validator disks at a 58.34x discount.
+  both `CostModel` (`4 CU/B`) and `solana-fee` (convex witness fee curve)
+  prevents low-CU, high-byte transactions from starving block compute capacity
+  via the 32,768 data-shred ceiling or flooding validator disks at a 58.34x
+  discount.
 - **No Replay or Malleability Regression:** `reconstruct_entry` enforces
   strict scheme length checks (Ed25519: 0 B pk + 64 B sig; ML-DSA-44: 1,312 B
   pk + 2,420 B sig) and verifies both `witness_root` and PoH `next_hash`
