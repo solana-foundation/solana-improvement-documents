@@ -1,5 +1,5 @@
 ---
-simd: 'XXXX'
+simd: '0781'
 title: PQ Witness Separation and Byte-Weighted Fees
 authors:
   - 0xNyk (Vardek / Builderz)
