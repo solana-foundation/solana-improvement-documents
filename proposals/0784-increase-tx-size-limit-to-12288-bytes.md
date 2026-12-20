@@ -53,12 +53,12 @@ SIMD-0742 breaks common multi-signer and high-account post-quantum workflows:
   signer addresses). At 32 bytes per inline address, that fits at most ~15-17
   additional accounts with minimal instruction data. A realistic 32-address
   DeFi CPI or Squads vault execution (8,754 bytes) fails under 8,192 bytes.
-- **Three ML-DSA-44 signers** (3-of-N multisig, or sponsored fee payer + user
-  + newly created keypair): `TypedSignatures` alone takes 11,202 bytes, which
-  exceeds 8,192 bytes by 3,010 bytes before the message is even counted.
+- **Three ML-DSA-44 signers** (3-of-N multisig, or sponsored fee payer, user,
+  and a newly created keypair): `TypedSignatures` alone takes 11,202 bytes,
+  which exceeds 8,192 bytes by 3,010 bytes before the message is even counted.
 - **One ML-DSA-44 signer with 128 accounts** (SIMD-0743 account-lock limit):
-  128 inline addresses (4,096 bytes) + 3,734-byte signature + 42-byte header
-  + config/instruction overhead (~8,280 bytes) fails under 8,192 bytes.
+  128 inline addresses (4,096 bytes) + 3,734-byte signature + 42-byte header +
+  config/instruction overhead (~8,280 bytes) fails under 8,192 bytes.
 
 ### Verified Byte Budget Across Transaction Limits
 
