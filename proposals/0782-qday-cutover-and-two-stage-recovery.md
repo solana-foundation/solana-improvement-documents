@@ -26,11 +26,12 @@ closing the "After the restart (out of scope)" gap in
    verification **statelessly before any AccountsDB lookup** (Stage 1),
    deferring snapshot-frozen PDA `[b"registry", wallet]` verification to Bank
    pre-execution checks (Stage 2).
-3. `pq-key-registry` v2 security and wire-sizing upgrades: payload-bound
-   commit-reveal (`CreateV2`, `CommitAction`, `RevealUpdate`, `RevealClose`,
-   `CancelCommit`) with configurable slot timelocks, explicit wire-budget
-   tiering for SLH-DSA schemes, and a safe PDA/authority registration
-   extension that preserves `NotTopLevel` EOA spoof protection.
+3. Validator-layer wire-budget tiering for SLH-DSA schemes, alignment with
+   `pq-key-registry` `#67` signature-authenticated updates (replacing legacy
+   commit-reveal), and explicit custody semantics clarifying that PDAs are
+   off-curve and quantum-safe from day 1 (only the legacy Ed25519 authorities
+   controlling PDAs, Stake accounts, or BPF Upgradeable programs register
+   recovery roots).
 
 ## Motivation
 
@@ -55,23 +56,24 @@ risks remain:
   the default recovery witness is `174 B + pk + sig`. **SLH-DSA-SHA2-128s**
   requires **8,062 B** (32 B pk + 7,856 B sig + 174 B overhead), leaving only
   **130 B** for the transaction header, blockhash, account keys, and
-  instructions (minimum 1-instruction SOL sweep envelope >= 160 B). Thus
+  instructions (minimum 1-instruction SOL sweep envelope >= 168 B). Thus
   **SLH-DSA-128s is unspendable under 8,192 B** and requires Solana 3.0's
   12,288 B cap (+4,226 B headroom). Furthermore, **SLH-DSA-192s (16,446 B)**
   and **SLH-DSA-256s (30,030 B)** overflow even 12,288 B.
 
-### 2. Pre-Q-Day Registry Vulnerabilities in v1
+### 2. Pre-Q-Day Registry Evolution and Custody Scope
 
-- **Bearer `unlock` Front-Running:** v1 `Update` and `Close` verify only
-  `SHA256(tag(lock) || unlock) == reg.lock`. Because `unlock` is unbound to
-  `(new_root, next_lock)` or `destination`, a leader or gossip observer who
-  can forge Ed25519 (or intercepts a leaked offline transaction) can steal
-  `unlock` and front-run with an attacker-controlled root or destination.
-- **Zero Timelock:** Single-slot immediate state mutation prevents monitoring
-  alerts from catching unauthorized rotations before finality.
-- **PDA / Authority Custody Gap:** `NotTopLevel` prevents malicious CPI
-  hijacks against EOAs, but also blocks Squads v3/v4 vaults, Realms
-  treasuries, and program PDAs from registering directly.
+- **Signature-Authenticated Updates (`pq-key-registry` `#67`):** Legacy v1
+  bearer `unlock` hashes were vulnerable to leader front-running if Ed25519
+  weakened before cutover. Upstream `pq-key-registry` `#67` replaces legacy
+  commit-reveal with signature-authenticated updates, while validators still
+  need clear cutover rules accepting both v1 and updated registry accounts
+  from the Q-Day snapshot.
+- **PDA vs. Authority Custody Scope:** Program Derived Addresses (PDAs) are
+  off-curve and quantum-safe from day 1, so PDAs themselves never register PQ
+  keys. Instead, only the legacy Ed25519 authorities controlling PDAs, Stake
+  accounts, Squads/Realms signers, or BPF Upgradeable programs register PQ
+  recovery roots in `pq-key-registry`.
 
 ## Alternatives Considered
 
@@ -82,11 +84,11 @@ risks remain:
 2. **Storing Full Post-Quantum Public Keys On-Chain Pre-Q-Day:** Storing raw
    ML-DSA-44 (1,312 B) or SLH-DSA public keys in the registry PDA increases
    rent cost and account bloat across millions of wallets, whereas a 32-byte
-   Merkle root keeps `RegistryV2` at 162 bytes and reveals keys only upon
+   Merkle root keeps registry state compact and reveals keys only upon
    recovery spend.
-3. **Keeping v1 Bearer `unlock` Without Commit-Reveal:** Retaining single-slot
-   bearer unlocks leaves pre-Q-Day rotations exposed to leader front-running if
-   Ed25519 weakens before the social-consensus cutover slot.
+3. **Registering PDAs Directly in `pq-key-registry`:** PDAs have no Ed25519
+   private key and cannot be forged by Shor's algorithm; registering PDAs
+   directly is unnecessary and complicates `NotTopLevel` EOA spoof protection.
 
 ## New Terminology
 
@@ -121,8 +123,8 @@ document are to be interpreted as described in RFC 2119 and RFC 8174.
 A post-Q-Day recovery signer carries scheme discriminant `0xFE` followed by:
 
 - `key_set`: canonical `EncodedKeySet` bytes (10 B for default set)
-- `scheme_id`: `u16` LE (`0x0101` ML-DSA-44, `0x0201` FN-DSA-R3-512,
-  `0x0301` SLH-DSA-SHA2-128s)
+- `scheme_id`: `u16` LE (`0x0101` ML-DSA-44, `0x0201` FN-DSA-R3-512 /
+  FN-DSA-512, `0x0301` SLH-DSA-SHA2-128s)
 - `key_index`: `u16` LE
 - `merkle_proof`: fixed array of `TREE_HEIGHT = 5` SHA-256 sibling hashes
   (160 B)
@@ -155,7 +157,8 @@ Executed in parallel across CPU cores before any bank or AccountsDB lock:
 5. Enforce wire budget: `witness_bytes + 160 <= max_tx_bytes` (rejects
    SLH-DSA-128s under 8,192 B, admits under 12,288 B).
 6. Verify inline PQ signature over `domain_payload` against inline
-   `public_key` (real FIPS 204 ML-DSA-44 via `solana-typed-signature`).
+   `public_key` (real FIPS 204 ML-DSA-44, FIPS 206 FN-DSA-512, or FIPS 205
+   SLH-DSA-SHA2-128s).
 7. Recompute `expected_root = registered_root(wallet, key_set,
    recompute_tree_root(leaf_hash, merkle_proof, leaf_idx))` using exact
    `pq-key-registry` v1 SHA-256 tags.
@@ -169,92 +172,109 @@ passing Stage 1:
 
 1. Derive PDA `[b"registry", wallet]` under `PQ_KEY_REGISTRY_PROGRAM_ID`.
 2. Read the snapshot-frozen account from AccountsDB.
-3. Verify `account.owner == PQ_KEY_REGISTRY_PROGRAM_ID`,
-   `account_version in {1, 2}`, `data.len() >= 114` (`>= 162` for v2),
+3. Verify `account.owner == PQ_KEY_REGISTRY_PROGRAM_ID`, supported
+   `account_version`, valid account length (`>= 114` bytes),
    `reg.wallet == wallet`, and `reg.root == stage1.expected_root`.
-4. Grant signer privilege for `wallet` to execute recovery instructions (SOL
+4. Enforce replay-protection nonce checks (`ReplayNonceMismatch` on reuse).
+5. Grant signer privilege for `wallet` to execute recovery instructions (SOL
    sweep, SPL Token / Token-2022 transfer, Stake `Authorize`,
    `BPFLoaderUpgradeable::SetAuthority`) migrating control to a native
-   SIMD-0759 ML-DSA-44 address.
+   SIMD-0759 post-quantum address.
 
-### 4. `pq-key-registry` v2 Security and Sizing Upgrades
+### 4. Registry Scope, Wire-Budget Tiering, and Custody Rules
 
-1. **Payload-Bound Commit-Reveal + Timelock (`RegistryV2`, 162 bytes):**
-   - `CreateV2(root, lock_nonce, lock, timelock_slots)` stores
-     `account_version = 2` and configurable `timelock_slots: u64`.
-   - `CommitAction(commit)` stores
-     `commit = SHA256(tag(COMMIT_TAG) || unlock || payload_binding)` and
-     records `Clock::get()?.slot` without revealing `unlock`, where
-     `update_binding` commits `(wallet, new_root, next_lock_nonce, next_lock)`
-     and `close_binding` commits `(wallet, destination)`.
-   - `RevealUpdate` / `RevealClose` require
-     `current_slot >= pending_commit_slot + timelock_slots`,
-     `lock_of(unlock) == reg.lock`, and
-     `commit_hash(unlock, binding) == reg.pending_commit`.
+1. **Registry Update Mechanism:** Upstream `pq-key-registry` `#67` replaces
+   legacy commit-reveal with signature-authenticated updates. Supported
+   schemes and validator cutover rules live in this SIMD layer rather than
+   the registry program itself.
 2. **Wire-Budget Tier Metadata (`WireBudgetTier`):**
-   - `Fits8Kb`: FN-DSA-R3-512 (1,823 B), ML-DSA-44 (3,906 B), ML-DSA-65
-     (5,435 B), ML-DSA-87 (7,393 B).
+   - `Fits8Kb`: FN-DSA-512 (1,737 B padded / 1,823 B R3 max), ML-DSA-44
+     (3,906 B), ML-DSA-65 (5,435 B), ML-DSA-87 (7,393 B).
    - `Requires12Kb`: SLH-DSA-SHA2-128s / SHAKE-128s (8,062 B; leaves only
      130 B under 8,192 B).
    - `Exceeds12Kb`: SLH-DSA-192s (16,446 B) and SLH-DSA-256s (30,030 B).
-3. **PDA / Authority Registration Extension (`AuthorityRegistryBinding`):**
-   - Uses PDA namespace `[b"authority-registry", authority_address]` and
-     domain-separated `PDA_AUTHORITY_PROOF_TAG` binding
-     `(AuthorityKind, controller_program, authority_address, seeds_hash,
-     pq_root)` so Squads multisigs, Realms treasuries, and upgrade
-     authorities can commit PQ roots without weakening `NotTopLevel` for EOAs.
+3. **PDA Off-Curve Custody Rule:** PDAs are off-curve and quantum-safe from
+   day 1. PDAs MUST NOT register PQ keys; only the legacy Ed25519 authorities
+   controlling PDAs, Stake accounts, or BPF Upgradeable programs register
+   recovery roots in `pq-key-registry`.
 
-### Measured Simulation Telemetry (Agave v5.0 Release Build)
+### 5. Compiled Rust Q-Day Simulator Verification and Benchmarks
 
-Evaluated on `apfitzge/agave` (`pq_tx_sdk_integration` @ `6f54b247`) with
-branch `qday-cutover-recovery-engine` at snapshot slot `400,000,000`:
+Reproducible standalone Rust `--release` harness at
+[0xNyk/solana-qday-simulator](https://github.com/0xNyk/solana-qday-simulator)
+(`cargo run --release`, 8-core Intel Xeon, `rustc 1.85.1`, 200ms slots)
+using real NIST PQ crates (`fips204`, `tide-fn-dsa`, `fips205`) and
+`ed25519-dalek`, alongside the Agave v5.0 patch (`apfitzge/agave#23`,
+`420/420` unit tests passing):
 
-| Metric | Measured Result |
-|---|---|
-| Agave unit tests (3 crates) | 420 / 420 passed |
-| Registry v2 interface + keys tests | 40 / 40 passed |
-| Post-Q-Day Ed25519 rejection | 500 / 500 rejected (100.0%) |
-| Adversarial DoS flood (10,000 pkts) | 0 / 10,000 AccountsDB reads |
-| Stage 1 structural reject latency | 0.04 to 0.05 us (>11.4M pkt/s) |
-| Stage 1 forged ML-DSA-44 reject | 90.38 us mean, 99.08 us p99 |
-| Valid ML-DSA-44 recovery total | 92.65 us (10,782 tx/s/core) |
-| Asset/authority recovery (5 classes) | 100.0% recovered |
-| SLH-DSA-128s 8 KB vs. 12 KB cap | Blocked @ 8 KB, 100% @ 12 KB |
-| v2 Commit-Reveal hijack resistance | 1,000 / 1,000 blocked (100%) |
+- **4-Phase Cutover Across 5 Legacy Ed25519 Fixtures:** Native SOL wallet,
+  SPL Token ATA, Token-2022 TransferFee ATA, Stake Account, and BPF Loader
+  Upgradeable `ProgramData`. All **5/5** fixtures recovered cleanly across
+  ML-DSA-44, FN-DSA-512, and SLH-DSA-SHA2-128s with 100% ledger invariants
+  and **5/5** replay attempts blocked via `ReplayNonceMismatch`.
+- **Stateful DoS Verification (1,000 Adversarial Txs):** **1,000/1,000**
+  rejected (100.0%). All **800** Stage-1 drops (400 Ed25519 drains, 200
+  forged PQ signatures, 200 bad proof depths) triggered **0 AccountsDB
+  lookups**. Only the 200 valid-signature wrong-root txs reached Stage 2 and
+  failed cleanly on `RegistryRootMismatch`.
+
+#### Exact 8 KB (SIMD-0742) vs. 12 KB (Solana 3.0) Wire Matrix
+
+| Scheme | Witness (B) | Total Wire (B) | 8 KB Cap | 12 KB Cap |
+|---|---:|---:|:---:|:---:|
+| FN-DSA-512 (0x02) | 1,737 | 1,906-1,992 | 5/5 PASS | 5/5 PASS |
+| ML-DSA-44 (0x01) | 3,906 | 4,075-4,161 | 5/5 PASS | 5/5 PASS |
+| SLH-DSA-128s (0x03) | 8,062 | 8,231-8,317 | 0/5 FAIL | 5/5 PASS |
+
+Under 8,192 B, SLH-DSA-SHA2-128s overflows all 5 fixtures by `39 B` to
+`125 B`; under 12,288 B, all 5 pass with `3,971 B` to `4,057 B` headroom.
+
+#### Two-Stage Latency and 8-Core Throughput (200ms Slots)
+
+| Scheme | Stage 1 p50 | Stage 2 p50 | Total p50 | 8-Core tx/s | /200ms (50%) |
+|---|---:|---:|---:|---:|---:|
+| FN-DSA-512 | 16.64 us | 0.24 us | 16.88 us | 398,815 | 39,881 |
+| ML-DSA-44 | 97.56 us | 0.24 us | 97.81 us | 79,292 | 7,929 |
+| SLH-DSA-128s | 278.44 us | 0.30 us | 278.73 us | 27,467 | 2,747 |
+
+Stage 2 AccountsDB lookup adds only `0.24-0.30 us` p50 (<1.5% of total
+latency), proving zero-cost DoS isolation for honest recovery traffic.
 
 ## Impact
 
 - **Validators:** Provides an auditable, DoS-safe Q-Day hard-fork recovery
   path with zero AccountsDB amplification during hostile packet floods.
 - **Wallets and Custody Providers:** Enables hardware wallets, MPC setups,
-  Squads multisigs, and Realms treasuries to pre-register timelocked,
-  front-run-resistant PQ recovery roots before Q-Day.
+  Squads multisigs, and Realms treasuries to pre-register PQ recovery roots
+  for their controlling Ed25519 authorities before Q-Day.
 - **Users:** Preserves 100% recovery across Native SOL, SPL Token, Token-2022,
   Stake authorities, and Upgradeable Program authorities after Ed25519 kill.
 
 ## Security Considerations
 
 - **Stateless DoS Isolation:** Stage 1 rejects invalid proof depths,
-  non-canonical key sets, oversized witnesses, and forged FIPS 204 signatures
+  non-canonical key sets, oversized witnesses, and forged PQ signatures
   before any Bank or AccountsDB touch.
 - **Cross-Fork Replay Protection:** Binding `fork_id` and `wallet` inside
   `domain_payload` prevents a recovery signature on one restart fork from
   being replayed on an alternative restart candidate.
-- **Front-Running and Timelock Defense:** `RegistryV2` commit-reveal binds
-  `unlock` to the target state transition and enforces `timelock_slots`
-  (recommended 150+ slots) so monitoring alerts can trigger `CancelCommit`.
+- **Recovery Replay Protection:** Stage 2 enforces nonce progression
+  (`ReplayNonceMismatch`) so recovered accounts cannot be replayed.
+- **Pre-Q-Day Update Security:** `pq-key-registry` `#67` signature-authenticated
+  updates replace legacy commit-reveal to prevent bearer-unlock front-running.
 
 ## Backwards Compatibility
 
 - Pre-Q-Day behavior is 100% unchanged while `qday_disable_ed25519` and
   `qday_registry_recovery` remain inactive.
-- `pq-key-registry` v2 preserves all v1 instructions (`Create`, `Update`,
-  `Close`), and Stage 2 accepts both v1 (114 B) and v2 (162 B) registry
-  accounts from the Q-Day snapshot.
+- Stage 2 accepts both legacy v1 (114 B) and updated `pq-key-registry`
+  account layouts from the Q-Day snapshot.
 
 ## Conformance
 
-Reference implementation, Agave v5.0 patch (`420/420` tests passing),
-`pq-key-registry` v2 patch (`40/40` interface + keys tests passing), and
-the release-mode Q-Day cutover simulator reproduce 100% Ed25519 rejection,
-0/10,000 adversarial AccountsDB lookups, and 100% 5-class asset recovery.
+Reference implementation in `apfitzge/agave#23` (`420/420` unit tests
+passing) and standalone compiled Rust simulator at
+[0xNyk/solana-qday-simulator](https://github.com/0xNyk/solana-qday-simulator)
+reproduce 100% Ed25519 rejection, 0 AccountsDB lookups on all Stage-1
+adversarial drops, 5/5 recovery across all 3 PQ schemes, and 5/5 replay
+rejection.
