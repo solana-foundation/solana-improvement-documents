@@ -286,6 +286,10 @@ shreds at 200ms slots; honest fees evaluated at normal load `U <= 50%`):
 | Piece-wise (78/117/195 lam/B) | 4.3120 | 1,293.61 | 77,616.3 | 104.2x |
 | Convex (50 lam/B, k=20, 21x) | 31.9397 | 9,556.59 | 574,889.0 | 771.5x |
 
+*Note: Convex `Min SOL` (9,556.59) and `Hr SOL` (574,889.0) include the slot-0
+utilization ramp from `U = 0` to `U = 1` (~6.63 SOL in slot 0, then 31.9397
+SOL/slot).*
+
 | Fee Model | 1-sig ML-DSA | 2-sig ML-DSA | 1-sig FN-DSA |
 |---|---:|---:|---:|
 | Flat 5,000 lam/sig | 5,000 lam | 10,000 lam | 5,000 lam |
@@ -375,15 +379,27 @@ state, the `EntryWitnessBundle` MAY carry an append-only per-scheme
   `SIGNATURE_WITNESS_BYTE_COST` MUST continue pricing each transaction's
   uncompressed inline witness size so fees remain independent of intra-slot
   transaction ordering.
+- **Validator cross-entry dependency (Turbine delivery):** Append-only
+  `PqPubkeyTableDelta` adds zero buffering delay on the leader, but under
+  out-of-order Turbine shred delivery a validator MUST decode prior deltas
+  `0..k-1` before expanding or sigverifying Entry `k`. By contrast, per-entry
+  dedup has zero cross-entry dependency at lower witness savings (15.64%
+  FN-DSA-512 and 9.61% ML-DSA-44 vs. 28.97% and 17.78% slot-scoped).
+- **Single-threaded index assignment:** Because banking threads pack entries in
+  parallel, `base_index` and `u16` index assignment MUST run single-threaded at
+  the PoH-commit / shredder boundary to guarantee deterministic table indices.
+- **Wire boundary (`transactionId` invariance):** `IndexedPqWitness` is
+  strictly a block/witness-plane transport encoding and MUST NOT appear in TPU
+  QUIC wire transactions, signed messages, or `transactionId` hashes.
 - **Verified mainnet impact (200ms slots, 5,000 TPS):**
   - **FN-DSA-512 (`0x02`):** -28.97% witness bytes, -17.98% total slot wire
     bytes, 32:32 Turbine drops from 270.65 to 222.02 Mbps (166.52 Mbps at
     32:16 FEC), 32,768-shred ceiling rises +21.92% (59,485 to 72,525 TPS),
-    776.16 us/slot Rust `--release` codec overhead (0.39% of a 200ms slot).
+    778.99 us/slot Rust `--release` codec overhead (0.39% of a 200ms slot).
   - **ML-DSA-44 (`0x01`):** -17.78% witness bytes, -14.15% total slot wire
     bytes, 32:32 Turbine drops from 503.28 to 432.06 Mbps (324.04 Mbps at
     32:16 FEC), 32,768-shred ceiling rises +16.49% (31,980 to 37,255 TPS),
-    2,018.41 us/slot Rust `--release` codec overhead (1.01% of a 200ms slot).
+    2,101.79 us/slot Rust `--release` codec overhead (1.05% of a 200ms slot).
 
 The reference Rust codec, verifier, unit tests, and 28-slot mainnet benchmark
 corpus are reproducible in
