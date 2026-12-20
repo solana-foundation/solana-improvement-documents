@@ -190,27 +190,30 @@ Following the SIMD-0742 implementation pattern in Agave
 
 ### Shredding, Turbine FEC, and 200ms Slot Interaction
 
-Solana mainnet operates on 200ms slots (5 slots/second) with
-`MAX_DATA_SHREDS_PER_SLOT = 32,768` and `DATA_SHREDS_PER_FEC_BLOCK = 32`.
-Chained Merkle data shreds (`ShredData::SIZE_OF_PAYLOAD = 1,203` bytes;
-~963 bytes of usable entry payload per shred at proof size 6) yield ~31.56 MB
-of raw data capacity per slot.
+Post-`reduce_slot_time_to_200ms` activation, Solana operates on 200ms slots
+(5 slots/second) with `MAX_DATA_SHREDS_PER_SLOT = 32,768` and
+`DATA_SHREDS_PER_FEC_BLOCK = 32`. Agave's default unresigned chained Merkle
+data shreds (`ShredData::SIZE_OF_PAYLOAD = 1,203` bytes;
+`ShredData::capacity(6, false) = 963` bytes of usable entry payload) yield
+~31.56 MB of raw data capacity per slot. If retransmitter resigning is enabled
+(`resigned = true`, -64 B), usable payload is 899 bytes per shred.
 
-- A maximum-size 12,288-byte transaction spans `ceil(12,288 / 963) = 13` data
-  shreds, compared to 9 data shreds at 8,192 bytes and 2 data shreds at
-  1,232 bytes.
-- Because 13 data shreds remain well below `DATA_SHREDS_PER_FEC_BLOCK = 32`,
-  a single 12 KiB transaction does not force multi-FEC-batch fragmentation on
-  its own and requires no changes to Turbine FEC batch sizing, shred payload
-  constants, or entry Merkle hashing.
+- A maximum-size 12,288-byte transaction spans `ceil(12,288 / 963) = 13`
+  unresigned data shreds (or `ceil(12,288 / 899) = 14` resigned shreds),
+  compared to 9 data shreds at 8,192 bytes and 2 data shreds at 1,232 bytes.
+- Because 13 (or 14) data shreds remain well below
+  `DATA_SHREDS_PER_FEC_BLOCK = 32`, a single 12 KiB transaction does not force
+  multi-FEC-batch fragmentation on its own and requires no changes to Turbine
+  FEC batch sizing, shred payload constants, or entry Merkle hashing.
 - Entry serialization and blockstore replay
   (`ledger/src/blockstore_processor.rs`, `entry/src/entry.rs`) already
   support arbitrary-size serialized entries bounded by slot shred limits, so
   no shred wire-format change is required.
-- At 32,768 data shreds per 200ms slot, the physical ceiling is 2,568
-  max-size 12 KiB transactions per slot (~12,840 TPS at 5 slots/sec), which
-  highlights why complementary byte-weighted fee/cost pricing (such as
-  SIMD-0781) remains important alongside this limit increase.
+- At 32,768 data shreds per slot, the raw payload ceiling (excluding `Entry`
+  headers and bincode framing) is 2,568 max-size 12 KiB transactions per slot
+  unresigned (2,397 with `resigned = true`), or ~12,840 TPS at 5 slots/sec
+  post-`reduce_slot_time_to_200ms`, highlighting why complementary
+  byte-weighted fee/cost pricing (such as SIMD-0781) remains important.
 
 ### Banking Stage, Cost Model, RPC, and TxV2 Compatibility
 
@@ -306,7 +309,11 @@ and DoS economics orthogonally.
   12 KiB transactions in `getTransaction`, `getBlock`, and Geyser streams.
 - **Validator Clients (Agave and Firedancer):** Both clients must ship the
   feature gate, QUIC stream limit bump, pre-sigverify size check, and bank
-  enforcement in parity prior to mainnet activation.
+  enforcement in parity prior to mainnet activation. In Firedancer
+  (`src/ballet/txn/fd_txn.h`), `FD_TXN_MTU` is currently `4096UL` and all
+  `fd_txn_t` offsets are `ushort` (up to 65,535), so raising `FD_TXN_MTU` to
+  `12288UL` requires only buffer/MTU bumps with zero `fd_txn_t` struct layout
+  changes.
 
 ## Security Considerations
 
@@ -320,11 +327,12 @@ and DoS economics orthogonally.
   size check (`Bank::max_transaction_size`) before running Ed25519 or
   ML-DSA-44 verification so attackers cannot burn sigverify CPU on oversized
   payloads.
-- **Unpriced Slot Bandwidth at 200ms Slots:** Because ML-DSA-44 signatures
-  currently pay the same per-signature fee as 64-byte Ed25519 signatures,
-  larger 12 KiB transactions can fill the 32,768 data-shred slot ceiling
-  faster (~2,568 max-size txs/slot) at low fee cost. Activating byte-weighted
-  pricing (e.g. SIMD-0781) is RECOMMENDED as a follow-up mitigation.
+- **Unpriced Slot Bandwidth (Post-200ms Slot Activation):** Because ML-DSA-44
+  signatures currently pay the same per-signature fee as 64-byte Ed25519
+  signatures, larger 12 KiB transactions can fill the 32,768 data-shred slot
+  ceiling faster (~2,568 raw max-size txs/slot unresigned; 2,397 resigned) at
+  low fee cost once `reduce_slot_time_to_200ms` is active. Activating
+  byte-weighted pricing (e.g. SIMD-0781) is RECOMMENDED as a follow-up.
 - **Client Parity (Agave and Firedancer):** Any mismatch in the feature-gate
   precedence (SIMD-0742 + this feature) or off-by-one boundary checks at
   12,288 vs 12,289 bytes would cause a consensus fork during block replay.
