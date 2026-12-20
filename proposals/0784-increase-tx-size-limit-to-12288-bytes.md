@@ -93,6 +93,35 @@ Raising the shared v1/v2 ceiling from 8,192 to 12,288 bytes unblocks 1-signer
 2-ML-DSA-44 + Ed25519 transitions, and 3-signer ML-DSA-44 multisigs for the
 February 2027 mainnet rollout.
 
+### Live Edgenet Empirical Proof (Prepared-Key PQ Multisigs)
+
+Even when programs avoid native 3,734-byte inline public keys by caching
+20,544-byte prepared ML-DSA-44 key accounts on-chain and verifying signatures
+inside SBPF v3, the 8,192-byte TxV2 wire limit still hits before Solana's
+1,400,000 CU transaction cap.
+
+Live benchmarks on Solana Edgenet (`solana-core 5.0.0-alpha.2`, 200 ms slots,
+`platform-tools v1.59`) using `blueshift-gg/solana-ml-dsa` v0.2.0
+([program][e0]) measure this boundary directly in a single TxV2 transaction:
+
+| Multisig (1 TxV2) | Compute | Wire | 8 KiB | 12 KiB | Proof |
+| --- | ---: | ---: | --- | --- | --- |
+| 2-of-3 prepared | 534,333 CU | 5,202 B | Pass | Pass | [Slot 1393817][e2] |
+| 3-of-5 prepared | 801,340 CU | 7,687 B | Pass | Pass | [Slot 1393825][e3] |
+| 4-of-5 prepared | ~1.07M CU | ~10.2 KB | Fail | Pass | Wire-capped |
+
+[e0]: https://explorer.solana.com/address/8mCqLSwvvwAhbe3rYFkU92EjS192jdbnnKw5nku6Biya?cluster=custom&customUrl=https%3A%2F%2Fedgenet.solana.com
+[e2]: https://explorer.solana.com/tx/839643e0a24cb47c03c649cba86b3cecc6c0b454ce539b3195302a20a196c820?cluster=custom&customUrl=https%3A%2F%2Fedgenet.solana.com
+[e3]: https://explorer.solana.com/tx/d10af23da5a4980ae815c321aaa3dd1d5f822ff39262d18cd9c4507632ad11f7?cluster=custom&customUrl=https%3A%2F%2Fedgenet.solana.com
+
+At 3-of-5, one TxV2 transaction consumes 801,340 CU (57.2% of the 1.4M CU
+cap) and 7,687 B on the wire, leaving only 505 B under the 8,192 B cap. At
+4-of-5, four 2,420-byte ML-DSA-44 signatures require 9,680 B alone (~10,172 B
+total wire with contexts and header), exceeding the 8,192 B TxV2 cap even
+though ~1.07M CU (4 x ~267k CU) fits comfortably under 1.4M CU. Raising the
+v1/v2 ceiling to 12,288 B unblocks single-transaction 4-of-5 prepared-key PQ
+multisigs.
+
 ## Dependencies
 
 This proposal extends and builds on the following proposals:
