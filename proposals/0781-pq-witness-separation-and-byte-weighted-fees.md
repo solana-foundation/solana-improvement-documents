@@ -406,6 +406,10 @@ Key verified findings from the 200-slot Monte Carlo stress test:
   traffic hits a hard wire ceiling of **28,070 TPS** for ML-DSA-44 versus
   **50,055 TPS** for FN-DSA-512.
 
+All simulation scripts, compiled Rust SigVerify benchmarks, raw JSON/CSV
+telemetry, and charts are reproducible in
+[0xNyk/solana-pq-benchmarks](https://github.com/0xNyk/solana-pq-benchmarks).
+
 ## Impact
 
 - **Validators:** Prevents 0.0414 SOL/slot shred starvation attacks (physically
