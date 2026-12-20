@@ -1,5 +1,5 @@
 ---
-simd: '0000'
+simd: '0784'
 title: Increase TxV1/TxV2 Size Limit to 12288 Bytes
 authors:
   - nyk (@0xNyk)
@@ -135,7 +135,7 @@ Note that legacy and v0 transactions remain bounded by `PACKET_DATA_SIZE`
 `MAX_LEGACY_AND_V0_TRANSACTION_SIZE` remains `1232`, `MAX_V1_TRANSACTION_SIZE`
 remains `4096`, and `MAX_V1_TRANSACTION_SIZE_SIMD_0742` remains `8192`. This
 proposal introduces a new constant (e.g.
-`MAX_V1_TRANSACTION_SIZE_SIMD_0000 = 12288`, or an equivalent shared v1/v2
+`MAX_V1_TRANSACTION_SIZE_SIMD_0784 = 12288`, or an equivalent shared v1/v2
 constant) selected by `Bank::max_transaction_size(version)` when the new
 feature gate is active.
 
