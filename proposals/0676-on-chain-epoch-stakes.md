@@ -14,8 +14,8 @@ feature: (fill in with feature tracking issues once accepted)
 
 Publish the stake and vote-account snapshot taken at the start of epoch `E` in
 an on-chain account keyed by `E`. It contains delegated stake, identity,
-commission, reward state, collectors, location, latest vote, root slot, and the
-BLS key and signer index used for Alpenglow in `E + 1`.
+commission, reward state, collectors, location, and the BLS key and signer
+index used for Alpenglow in `E + 1`.
 Retain eight snapshots: the current epoch and seven previous epochs. Close
 older accounts at epoch boundaries.
 
@@ -105,23 +105,18 @@ saturate:
 | Inflation commission in `epoch_stakes(E)` | Rewards in `E + 1` |
 | Block-revenue commission in `epoch_stakes(E)` | Block revenue in `E + 1` |
 | `lamports(E) - lamports(E - 1)` | Reward lamports recorded during `E - 1` |
-| `latest_vote` and `root_slot` | Vote-account state at the start of `E` |
 
 For example, `epoch_stakes(100)` contains the snapshot taken at the start of
 100. Its inflation and block-revenue commission rates apply in 101. Under the
 conditions above, its accumulated lamports minus those in `epoch_stakes(99)`
 give the reward lamports recorded during 99.
 
-`latest_vote` and `root_slot` preserve the historical health indicators from
-that same boundary snapshot. They are not live values and are not refreshed
-during the epoch. A missing value is distinct from slot zero.
-
 ### Account Structure
 
 Version 1 has an immutable binary layout and field meanings. Any change to
 that layout or those meanings, including use of padding bytes for data,
 **MUST** introduce a new version. All multi-byte integers are little-endian.
-The header is 32 bytes, followed by `num_entries` entries of 264 bytes each.
+The header is 32 bytes, followed by `num_entries` entries of 248 bytes each.
 Entries are sorted in ascending lexicographic order of `vote_pubkey` bytes.
 
 | Header field | Type | Byte offset |
@@ -147,15 +142,13 @@ bytes in both the header and entries **MUST** remain zero for version 1.
 | `bls_signer_index` | `u16` | 84 |
 | `_padding` | `[u8; 10]` | 86 |
 | `bls_pubkey_compressed` | `[u8; 48]` | 96 |
-| `latest_vote` | `u64`, `u64::MAX` = none | 144 |
-| `root_slot` | `u64`, `u64::MAX` = none | 152 |
-| `pending_delegator_rewards` | `u64` | 160 |
-| `last_reward_epoch` | `u64`, `u64::MAX` = none | 168 |
-| `previous_accumulated_lamports` | `u64` | 176 |
-| `inflation_rewards_collector` | `Pubkey` | 184 |
-| `block_revenue_collector` | `Pubkey` | 216 |
-| `location` | `[i32; 3]` | 248 |
-| `_padding_tail` | `[u8; 4]` | 260 |
+| `pending_delegator_rewards` | `u64` | 144 |
+| `last_reward_epoch` | `u64`, `u64::MAX` = none | 152 |
+| `previous_accumulated_lamports` | `u64` | 160 |
+| `inflation_rewards_collector` | `Pubkey` | 168 |
+| `block_revenue_collector` | `Pubkey` | 200 |
+| `location` | `[i32; 3]` | 232 |
+| `_padding_tail` | `[u8; 4]` | 244 |
 
 Each vote account selected at the boundary into `E` appears once. This snapshot can
 include entries excluded from the BLS signer index map because they share a
@@ -186,9 +179,6 @@ data and use `u16::MAX` for the signer index. The fields contain:
 - `_padding`: 10 bytes that remain zero for version 1.
 - `bls_pubkey_compressed`: the vote state's 48-byte compressed BLS public key,
   or 48 zero bytes if it has no BLS key.
-- `latest_vote`: the last voted slot recorded in the snapshot's vote state,
-  or `u64::MAX` when absent.
-- `root_slot`: the root slot recorded in that vote state, or `u64::MAX` when absent.
 - `pending_delegator_rewards`: the pending block-revenue rewards for delegators
   at the snapshot, before the boundary's sweep and distribution. Publish zero
   for vote-state formats without this field.
@@ -219,9 +209,9 @@ live state. Otherwise its existing lookup rule remains in force. Publishing a
 collector here does not make it the payment destination.
 
 The admission limit from [SIMD-0357] bounds each account to 2,000 entries.
-The data length **MUST** be exactly `32 + num_entries * 264` bytes, at most
-528,032 bytes (about 516 KiB). Eight retained accounts occupy at most
-4,224,256 bytes (about 4.03 MiB), excluding account and storage metadata.
+The data length **MUST** be exactly `32 + num_entries * 248` bytes, at most
+496,032 bytes (about 484 KiB). Eight retained accounts occupy at most
+3,968,256 bytes (about 3.78 MiB), excluding account and storage metadata.
 
 ### Commission Schedule Selection
 
@@ -300,7 +290,7 @@ to accommodate it.
 
 Eight snapshots cover the [requested minimum of five epochs] for on-chain
 delegation scoring and leave room for delayed reads. At the 2,000-entry limit,
-this bounds live account data at about 4.03 MiB.
+this bounds live account data at about 3.78 MiB.
 
 [requested minimum of five epochs]: https://github.com/solana-foundation/solana-improvement-documents/pull/676#issuecomment-5904637000
 
@@ -458,7 +448,7 @@ existing interfaces, including Geyser.
 ## Impact
 
 Validators publish one account per epoch and close expired accounts. The
-2,000-entry limit and eight-epoch window bound live data at about 4.03 MiB.
+2,000-entry limit and eight-epoch window bound live data at about 3.78 MiB.
 Existing RPC methods remain unchanged. Activation requires the one-epoch
 schedule offset specified above.
 
@@ -478,7 +468,7 @@ published historical fields under the transition rules above.
 Publication preserves pre-funded balances and mints only a rent shortfall.
 Closure burns the full expired balance. Funding uses the current rent minimum.
 At 5,080 lamports per byte and 128 bytes of account overhead, eight maximum
-accounts need about 21.46 SOL if entirely funded by the runtime. Once the window
+accounts need about 20.16 SOL if entirely funded by the runtime. Once the window
 is full, an expired account offsets funding a new account of the same size.
 Transfers can raise balances but cannot enlarge the account data.
 
