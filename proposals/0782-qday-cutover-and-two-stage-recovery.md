@@ -63,12 +63,14 @@ risks remain:
 
 ### 2. Pre-Q-Day Registry Evolution and Custody Scope
 
-- **Signature-Authenticated Updates (`pq-key-registry` `#67`):** Legacy v1
-  bearer `unlock` hashes were vulnerable to leader front-running if Ed25519
-  weakened before cutover. Upstream `pq-key-registry` `#67` replaces legacy
-  commit-reveal with signature-authenticated updates, while validators still
-  need clear cutover rules accepting both v1 and updated registry accounts
-  from the Q-Day snapshot.
+- **Signature-Authenticated Updates (`pq-key-registry` `#67` / `#68`):**
+  Legacy v1 bearer `unlock` hashes were vulnerable to leader front-running if
+  Ed25519 weakened before cutover. Open upstream PR `pq-key-registry` `#67`
+  drops `lock` and `lock_nonce`, shrinking the Registry account from 114 B to
+  82 B while keeping `account_version = 1`, and open PR `#68` removes
+  `key_index`. Validator cutover rules accept both the 114 B v1 layout and the
+  82 B `#67` layout, and must match the final merged `#67`/`#68` schema before
+  activation.
 - **PDA vs. Authority Custody Scope:** Program Derived Addresses (PDAs) are
   off-curve and quantum-safe from day 1, so PDAs themselves never register PQ
   keys. Instead, only the legacy Ed25519 authorities controlling PDAs, Stake
@@ -172,8 +174,9 @@ passing Stage 1:
 
 1. Derive PDA `[b"registry", wallet]` under `PQ_KEY_REGISTRY_PROGRAM_ID`.
 2. Read the snapshot-frozen account from AccountsDB.
-3. Verify `account.owner == PQ_KEY_REGISTRY_PROGRAM_ID`, supported
-   `account_version`, valid account length (`>= 114` bytes),
+3. Verify `account.owner == PQ_KEY_REGISTRY_PROGRAM_ID`,
+   `account_version == 1`, valid account length (`114` bytes for v1 or `82`
+   bytes for `pq-key-registry` `#67`, which drops `lock` and `lock_nonce`),
    `reg.wallet == wallet`, and `reg.root == stage1.expected_root`.
 4. Enforce replay-protection nonce checks (`ReplayNonceMismatch` on reuse).
 5. Grant signer privilege for `wallet` to execute recovery instructions (SOL
@@ -183,10 +186,11 @@ passing Stage 1:
 
 ### 4. Registry Scope, Wire-Budget Tiering, and Custody Rules
 
-1. **Registry Update Mechanism:** Upstream `pq-key-registry` `#67` replaces
-   legacy commit-reveal with signature-authenticated updates. Supported
-   schemes and validator cutover rules live in this SIMD layer rather than
-   the registry program itself.
+1. **Registry Update Mechanism:** Open upstream PRs `pq-key-registry` `#67`
+   (82 B layout, `account_version = 1`, dropping `lock`/`lock_nonce`) and
+   `#68` (removing `key_index`) replace legacy commit-reveal with
+   signature-authenticated updates. Both PRs are open upstream and their final
+   merged account layout and `key_index` schema MUST match before activation.
 2. **Wire-Budget Tier Metadata (`WireBudgetTier`):**
    - `Fits8Kb`: FN-DSA-512 (1,737 B padded / 1,823 B R3 max), ML-DSA-44
      (3,906 B), ML-DSA-65 (5,435 B), ML-DSA-87 (7,393 B).
@@ -267,8 +271,9 @@ latency), proving zero-cost DoS isolation for honest recovery traffic.
 
 - Pre-Q-Day behavior is 100% unchanged while `qday_disable_ed25519` and
   `qday_registry_recovery` remain inactive.
-- Stage 2 accepts both legacy v1 (114 B) and updated `pq-key-registry`
-  account layouts from the Q-Day snapshot.
+- Stage 2 accepts both legacy v1 (114 B) and `pq-key-registry` `#67` (82 B,
+  `account_version = 1`) account layouts from the Q-Day snapshot, subject to
+  finalizing against merged upstream `pq-key-registry` `#67` and `#68`.
 
 ## Conformance
 
