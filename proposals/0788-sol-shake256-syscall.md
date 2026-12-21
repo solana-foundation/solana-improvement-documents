@@ -43,22 +43,22 @@ SBF v3 and SBF v0 show identical CU counts (~10,000 CU per permutation):
 
 - **FN-DSA / Falcon-512 (prepared key, 9-block XOF):** `101,270 CU` (32 B
   msg) to `193,095 CU` (1,260 B TxV2 msg) spent on SHAKE256 alone. A native
-  `sol_shake256` syscall cuts total Falcon-512 verify CU by **57.2% to
-  71.5%** (`174,894 -> 74,938 CU` at 32 B; `267,227 -> 76,060 CU` at
+  `sol_shake256` syscall cuts total Falcon-512 verify CU by **57.1% to
+  71.3%** (`174,894 -> 74,974 CU` at 32 B; `267,227 -> 76,710 CU` at
   1,260 B).
 - **ML-DSA-44:** `101,726 CU` (prepared key, 32 B msg) to `203,794 CU`
   (runtime public key, 32 B msg) spent on SHAKE256. A native syscall cuts total
-  verification by **36.8% to 53.7%** (`274,300 -> 173,339 CU` prepared;
-  `377,000 -> 174,720 CU` runtime key) and drops `tr` hashing from
-  `102,068 CU` to `749 CU`.
+  verification by **36.6% to 53.4%** (`274,300 -> 173,820 CU` prepared;
+  `377,000 -> 175,857 CU` runtime key) and drops `tr` hashing from
+  `102,068 CU` to `1,405 CU`.
 - **MAYO-2:** `20,330 CU` (32 B msg) to `112,155 CU` (1,260 B msg) spent on
-  SHAKE256, cutting total verification by **4.6% to 21.1%**
-  (`435,000 -> 414,896 CU` at 32 B; `527,000 -> 415,685 CU` at 1,260 B).
+  SHAKE256, cutting total verification by **4.6% to 21.0%**
+  (`435,000 -> 414,936 CU` at 32 B; `527,000 -> 416,339 CU` at 1,260 B).
 - **SLH-DSA-SHAKE-128s / 128f:** Pure-SBF emulation requires `21,512,332 CU`
   (128s) and `62,714,366 CU` (128f), exceeding Solana's 1.4M CU transaction
-  cap by 15x and 45x. With `sol_shake256`, SHAKE256 drops to `252,814 CU`
-  (128s) and `733,786 CU` (128f), bringing both parameter sets inside a
-  single transaction.
+  cap by 15x and 45x. With `sol_shake256`, SHAKE256 syscall CU drops to
+  `323,623 CU` (128s) and `~943,000 CU` (128f), bringing both parameter sets
+  inside a single 1.4M CU transaction.
 
 Removing this emulation cost also prevents protocol fragmentation. Without a
 native SHAKE256 syscall, programs fall back to non-standard `sol_keccak256`
@@ -145,14 +145,17 @@ output to `out`.
 ### Compute Unit Usage
 
 Compute metering reuses Agave's existing `SVMTransactionExecutionCost`
-parameters and aligns additional squeeze permutations with `SIMD-0579`'s
-calibrated 24-round `Keccak-p[1600]` cost:
+parameters and aligns both absorb and squeeze permutations with `SIMD-0579`'s
+calibrated 24-round `Keccak-p[1600]` cost (`130 CU` per permutation):
 
 - `sha256_base_cost = 85`
-- `sha256_byte_cost = 1`
+- `sha256_byte_cost = 1` (applied at full `1 CU/byte` rather than
+  `SyscallHash`'s SHA-NI `len / 2` divisor, yielding `136 CU` per 136-byte
+  absorb permutation, within 4.6% of `SIMD-0579`'s `130 CU`)
 - `mem_op_base_cost = 10`
-- `shake256_squeeze_block_cost = 130` (matches `Keccak-p[1600, 24]` at
-  132.85 ns vs 159.37 ns for 135 B `sol_keccak256` at 152 CU)
+- `shake256_squeeze_block_cost = 130` (matches `Keccak-p[1600, 24]` in
+  `SIMD-0579`; adding `136 / 8 = 17 CU` write cost yields `147 CU` per
+  136-byte squeeze block)
 - `shake256_write_bytes_per_cu = 8`
 
 Total compute units consumed for an invocation are:
@@ -161,7 +164,7 @@ Total compute units consumed for an invocation are:
 absorb_cost = sha256_base_cost
             + sum_{i=0..val_len-1} max(
                 mem_op_base_cost,
-                sha256_byte_cost * (vals[i].len / 2),
+                sha256_byte_cost * vals[i].len,
               )
 
 extra_squeeze_blocks = 0                      if out_len == 0
@@ -174,17 +177,26 @@ total_cu = absorb_cost + squeeze_cost
 ```
 
 All arithmetic uses unsigned integer division (floor) and saturating
-multiplication and addition.
+multiplication and addition. On host hardware, an absorb permutation and a
+squeeze permutation execute the identical `Keccak-p[1600, 24]` function
+(~362 ns on x86_64). Charging `1 CU/byte` eliminates the 2.09x absorb vs.
+squeeze asymmetry that `len / 2` would otherwise inherit from SHA-NI
+`sol_sha256`, keeping absorb-heavy (16 KiB: `2.53 ns/CU`), squeeze-heavy
+(16 KiB: `2.35 ns/CU`), and mixed PQ workloads (`2.33` to `2.78 ns/CU`)
+within a tight 1.08x wall-clock calibration band in Agave release benchmarks.
 
 Representative single-slice costs under this formula:
 
 | Operation | In (B) | Out (B) | Total CU |
 |---|---:|---:|---:|
 | Empty slice (`[b""]`), 32 B digest | 0 | 32 | 99 |
-| SLH-DSA `F` hash | 64 | 16 | 119 |
-| ML-DSA-44 `tr = SHAKE256(pk, 64)` | 1,312 | 64 | 749 |
-| Falcon-512 `hash_to_point` (32 B msg) | 72 | 1,224 | 1,314 |
-| Falcon-512 `hash_to_point` (1,260 B msg) | 1,300 | 1,224 | 1,928 |
+| PoKoS leaf hash | 32 | 32 | 121 |
+| SLH-DSA `F` hash | 64 | 16 | 151 |
+| ML-DSA-44 `tr = SHAKE256(pk, 64)` | 1,312 | 64 | 1,405 |
+| Falcon-512 `hash_to_point` (32 B msg) | 72 | 1,224 | 1,350 |
+| Falcon-512 `hash_to_point` (1,260 B msg) | 1,300 | 1,224 | 2,578 |
+| 4,096 B v1 tx digest | 4,096 | 64 | 4,189 |
+| 12,288 B large tx digest | 12,288 | 64 | 12,381 |
 
 ### Open Parameters
 
@@ -225,8 +237,9 @@ accounting:
        (`vals[i].len == 0`) MUST NOT dereference `vals[i].addr`, matching
        `SyscallHash`.
      - Compute
-       `slice_cost = max(mem_op_base_cost, vals[i].len / 2)` (with
-       `sha256_byte_cost = 1`) and deduct `slice_cost` CUs before absorbing.
+       `slice_cost = max(mem_op_base_cost, sha256_byte_cost * vals[i].len)`
+       (with `sha256_byte_cost = 1`) and deduct `slice_cost` CUs before
+       absorbing.
      - Absorb `vals[i]` bytes into the SHAKE256 sponge.
    - Because all input slices are fully absorbed into the internal 200-byte
      sponge state before any output byte is written to `out`, overlapping
@@ -284,27 +297,33 @@ accounting:
 proposals are complementary rather than mutually exclusive:
 
 - **Advantages of `sol_shake256` over `sol_keccak_p1600`:**
-  - **Lower CU on multi-block inputs and high-call schemes:** For 1,312 B
-    ML-DSA `tr` (10 permutations), `sol_shake256` costs `749 CU` vs
-    `1,300 CU` syscall floor (plus SBF XOR and padding overhead) for
-    `sol_keccak_p1600`. For 1,260 B Falcon-512 `hash_to_point` (18
-    permutations), `sol_shake256` costs `1,928 CU` vs `2,340 CU` floor.
-    For SLH-DSA-SHAKE-128s (2,092 calls) and 128f (6,096 calls),
-    `sol_shake256` saves `23,046 CU` and `70,654 CU` on syscall floor
-    alone before counting SBF sponge glue.
+  - **1.52x to 2.11x lower net CU by eliminating SBF sponge glue:** Even with
+    symmetric `1 CU/byte` absorb pricing and an unrolled 64-bit lane-XOR
+    sponge in SBF, Mollusk SVM benchmarks (`0xNyk/shake256-vs-keccakp1600-bench`)
+    show `sol_keccak_p1600` spends 36.1% to 57.9% of total CU on SBF sponge
+    glue (state zeroing, lane XOR, `0x1f`/`0x80` padding, output copy, and
+    N syscall boundaries). For 1,312 B ML-DSA `tr`, `sol_shake256` takes
+    `1,421 net CU` vs `2,212 net CU` for `sol_keccak_p1600` (1.56x faster).
+    For 1,260 B Falcon-512 `hash_to_point`, `sol_shake256` takes
+    `2,598 net CU` vs `4,334 net CU` (1.67x faster). For a 12,288 B tx
+    digest, `sol_shake256` takes `12,401 net CU` vs `19,343 net CU` (1.56x
+    faster). Scaled to SLH-DSA-SHAKE-128f (~6,240 tiny calls),
+    `sol_shake256` fits inside Solana's 1.4M CU transaction cap (~1.13M net
+    CU) whereas `sol_keccak_p1600` projects to ~1.92M net CU.
   - **Single-call safety and smaller ELFs:** Programs pass slices directly
     without hand-rolling sponge absorption, `0x1f`/`0x80` FIPS 202 padding,
     or rate-boundary state management in SBF bytecode, reducing program binary
     size under `SIMD-0186` loaded-account limits.
 - **Advantages of `sol_keccak_p1600`:**
   - Supports arbitrary Keccak constructions (SHAKE128, TurboSHAKE128/256,
-    KangarooTwelve, Merlin transcripts) via one primitive.
-  - On short-input, long-squeeze calls such as 32 B Falcon-512
-    `hash_to_point` (72 B in, 1,224 B out), `SIMD-0579`'s raw syscall floor
-    is `1,170 CU` (before SBF sponge loop overhead) vs `1,314 CU` under
-    Model A, and it supports streaming rejection samplers without picking an
-    upfront squeeze size. In practice, Falcon-512 and ML-DSA `SampleInBall`
-    can request a fixed 9-block or 1-block buffer in one `sol_shake256` call.
+    KangarooTwelve, Merlin transcripts) via one primitive. In particular,
+    FIPS 204 ML-DSA-44 runtime `ExpandA` uses SHAKE128 (rate 168 B), where
+    `sol_keccak_p1600` cuts hashing from `977,766 CU` in pure SBF down to
+    `16,270 CU` (60.1x faster).
+  - Supports streaming incremental sponge state and rejection samplers without
+    picking an upfront squeeze size. In practice, Falcon-512 and ML-DSA
+    `SampleInBall` can request a fixed 9-block or 1-block buffer in one
+    `sol_shake256` call.
 
 If both syscalls ship, `sol_shake256` covers the FIPS 202 post-quantum fast
 path at `SyscallHash` parity while `sol_keccak_p1600` covers custom sponge
@@ -345,11 +364,16 @@ Falcon-512 hash-to-point.
 - **Standardization:** SHAKE256 is standardized in NIST FIPS 202 with 256-bit
   security against collision (for >= 64 B output) and preimage attacks.
 - **Compute Metering & DoS Resistance:** Every input slice pays at least
-  `mem_op_base_cost` (10 CU), every 2 input bytes pay 1 CU, every additional
-  136-byte squeeze permutation pays `130 CU` (matching measured x86_64
-  `Keccak-p[1600, 24]` wall time), and output length is capped at 65,536
-  bytes. Attackers cannot trigger uncharged permutations or large host
-  allocations.
+  `mem_op_base_cost` (10 CU), every input byte pays `1 CU` (`136 CU` per
+  136-byte absorb permutation, matching `SIMD-0579`'s `130 CU` per 24-round
+  `Keccak-p[1600]` permutation within 4.6%), every additional 136-byte
+  squeeze permutation pays `130 CU` plus `out_len / 8` write cost
+  (`147 CU` per squeeze block), and output length is capped at 65,536 bytes.
+  Per-slice metering runs before absorption and satisfies the split-slice
+  invariant (`sum max(10, len_i) >= max(10, total_in)`), so fragmenting
+  inputs across 136-byte boundaries or sending 20,000 tiny slices
+  (`200,089 CU`, `0.38` to `0.86 ns/CU` in Agave release benchmarks) cannot
+  underpay host CPU or trigger large host allocations.
 - **Memory Safety:** Strict validation order prevents host code from reading
   untranslated guest slices or writing past translated `out` bounds.
   Overlapping input and output buffers are safe because the sponge absorbs all
