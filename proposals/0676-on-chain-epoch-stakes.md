@@ -422,7 +422,7 @@ account data, without adding sysvar access or reserved-key rules.
 
 ### Publishing the Leader Schedule
 
-[SIMD-0558] provides a separate interface for current and next leader lookup.
+[SIMD-0558] provides a separate syscall to look up the current slot's leaders.
 This proposal exposes its underlying stake data and BLS signer indices. The
 interfaces share no account or ABI. Schedule derivation uses vote-account keys
 under [SIMD-0180]. The `node_pubkey` here is snapshot metadata.
