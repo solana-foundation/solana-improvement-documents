@@ -1,5 +1,5 @@
 ---
-simd: '0000'
+simd: '0788'
 title: SHAKE256 Syscall
 authors:
   - nyk (@0xNyk)
