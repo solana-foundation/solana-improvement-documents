@@ -9,7 +9,7 @@ type: Core
 status: Draft
 created: 2026-10-16
 feature:
-  - Enable attaching an ML-DSA-44 public key to a vote account
+  - Enable ML-DSA-44 key registration and unregistration
     <feature-key>
   - Require a unique ML-DSA-44 public key for VAT eligibility
     <feature-key>
@@ -192,6 +192,14 @@ The instruction discriminant `21u32` selects the registration operation.
    vote account fields. A value set during epoch E is read at the start of epoch
    E + 1 for use in epoch E + 2.
 
+#### Compute units
+
+Following [SIMD-0387], the Vote Program charges 2,100 CU on entry and
+charges for proof verification immediately before attempting it, even if
+the proof is invalid. For ML-DSA-44, the verification charge is 2,500 CU.
+Registration and rotation therefore cost 4,600 CU plus the usual charges
+for any System Program invocations.
+
 #### Registration transaction sizes
 
 These estimates assume one registration instruction and include limits
@@ -214,9 +222,41 @@ signature. An optional priority fee adds 8 bytes to any of these totals.
 
 [SIMD-0185]: ./0185-vote-account-v4.md
 [SIMD-0385]: ./0385-transaction-v1.md
+[SIMD-0387]: ./0387-bls-pubkey-management-in-vote-account.md
 [SIMD-0648]: ./0648-loaderv3-unbounded-instruction-data.md
 [SIMD-0674]: https://github.com/solana-foundation/solana-improvement-documents/pull/674
 [SIMD-0742]: ./0742-increase-txv1-size-limit.md
+
+### Unregistering an ML-DSA-44 public key
+
+The same feature gate enables `VoteInstruction::UnregisterMlDsa44Pubkey`.
+The instruction data consists of the proposed discriminant `22u32`
+(little-endian, hex `16 00 00 00`).
+
+| Index | Access | Account |
+|---|---|---|
+| 0 | Read-only | Vote account |
+| 1 | Writable | ML-DSA-44 registration PDA |
+| 2 | Signer | Vote account's authorized withdrawer |
+| 3 | Writable | Recipient of the PDA balance |
+
+The Vote Program checks the initialized vote account and the current
+authorized withdrawer's signature as for registration. It validates the
+canonical PDA address, owner, length, and `PQF1` discriminant as for rotation.
+The recipient may be the withdrawer but must differ from the PDA.
+
+The Vote Program transfers all PDA lamports to the recipient, truncates
+the PDA data to zero bytes, and assigns it to the System Program. Removal
+takes effect at the next VAT selection. Previously selected epoch keys
+and stake weights remain unchanged.
+
+Unregistration costs the Vote Program's base charge of 2,100 CU. The
+Vote Program closes the PDA directly, without verifying a proof of
+possession or invoking the System Program.
+
+`Withdraw` leaves the PDA untouched. To close both accounts atomically,
+clients should place `UnregisterMlDsa44Pubkey` immediately before a full
+`Withdraw` in the same transaction.
 
 ### Requiring a unique key for VAT eligibility
 
@@ -419,7 +459,7 @@ slots give at most one block per slot.
 
 | Component | Impact |
 |---|---|
-| Vote Program | Verifies proofs of possession and stores keys in PDAs. |
+| Vote Program | Verifies proofs and manages registration PDAs. |
 | VAT selection | Checks key uniqueness and records keys and stake weights. |
 | Consensus and networking | Signs, broadcasts, and verifies votes. |
 | Restart handling | Restores signing history and verified epoch progress. |
@@ -475,13 +515,25 @@ including failover instances, must share or recover the same durable
 signing record. Verifiers should bound the resources spent on malformed or
 duplicate messages.
 
-The authorized withdrawer controls registration and rotation. If it uses
-Ed25519, it must register the initial trusted key before Ed25519 becomes
-forgeable. Registering a finalization key does not change the withdrawer.
+The authorized withdrawer controls registration, rotation, and removal.
+If it uses Ed25519, it must register the initial trusted key before Ed25519
+becomes forgeable. Registering a finalization key does not change the withdrawer.
 Unauthorized key replacements count toward the Byzantine stake bound.
 Verifiers rely on honest signers to preserve voting history across
 rotations. Migrating existing vote and stake accounts to post-quantum
 authorities is outside the scope of this proposal.
+
+The PDA and proof of possession bind the key to a vote account address.
+If that address is reused, the new authorized withdrawer can reclaim any
+remaining PDA balance or replace the key for future epochs. A stale
+registration can also satisfy the VAT key check without the new operator
+holding the signing key. Even after removal, an old proof remains valid
+for the same address. Reusing that key on a different vote account risks
+exclusion of both accounts under the VAT uniqueness rule.
+
+If an attacker recreates a closed vote account, any stake still delegated
+to that address and subsequently admitted under the attacker's control
+counts toward the Byzantine stake bound, even if the old PDA was closed.
 
 Post-quantum finality only attests to agreement on a chain.
 Applications still depend on the signature schemes used to authorize
@@ -500,7 +552,9 @@ this path and require another migration.
 
 ## Backwards Compatibility
 
-Registration and enforcing the VAT admission rule are not backwards compatible.
+Registration and unregistration add new instructions. Existing `Withdraw`
+calls remain valid. Enforcing the VAT admission rule breaks backwards
+compatibility.
 
 Activating post-quantum voting is backwards compatible. The separate voting
 feature gate allows the [two-epoch delay](#activation-order) after VAT
@@ -549,3 +603,13 @@ changing the PDA. A valid transaction signature alone must never suffice.
 
 Verify that an unknown discriminant or an incorrect data length causes both
 the update and the VAT eligibility check to fail.
+
+Check that valid and invalid proof attempts incur the same verification
+charge. With insufficient CU for verification, the PDA must remain unchanged.
+
+Verify that unregistration consumes 2,100 CU, closes the PDA, refunds its
+entire balance, and leaves previously selected epoch records intact.
+Reject a missing or incorrect withdrawer signature, a noncanonical PDA,
+or a refund to the PDA itself. Verify that a full `Withdraw` alone leaves
+the PDA intact and that a failed `Withdraw` rolls back unregistration in
+the same transaction.
