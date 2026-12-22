@@ -44,16 +44,24 @@ verifiers stop reporting post-quantum finality for subsequent epochs.
 
 ## Motivation
 
-Alpenglow uses BLS signatures in consensus certificates and Ed25519 signatures
-for validator identities and vote-account authority. A break in these
-signature schemes would undermine the corresponding authentication guarantees.
-Exchanges and off-ramps could use a separate finality signal before crediting
-deposits or releasing funds.
+If an attacker forges an Alpenglow BLS certificate, RPC nodes may report a
+block as finalized before validators detect the conflict and halt. To avoid
+acting on a forged certificate, exchanges and off-ramps can wait for
+post-quantum finality before crediting deposits or releasing funds.
+
+This proposal targets two scenarios in which epoch stake and key records
+remain trustworthy despite a break in BLS.
+
+- BLS breaks before Ed25519.
+- Stake and vote account authorities have migrated from Ed25519 to a
+  stronger signature scheme, but consensus still uses BLS when it breaks.
+
+If Ed25519 breaks while it still authorizes stake changes, verifiers can
+no longer rely on the stake weights used to verify a post-quantum proof.
 
 The goal is for at most one block per slot to be post-quantum finalized and
-for all post-quantum finalized blocks to lie on one chain. The safety claim
-depends on authenticated epoch stake and key records, a bound on Byzantine
-stake, and a safe transition between epoch stake sets.
+for all post-quantum finalized blocks to lie on one chain. This requires a
+bound on Byzantine stake and a safe transition between epoch stake sets.
 
 This proposal addresses finality safety only.
 Notably it does not guarantee liveness or that the scheduled leader produced
@@ -363,8 +371,9 @@ ML-DSA-44 signatures, and block IDs that commit to a unique parent chain.
 For each record, count the stake of all validators that could violate the
 ancestry rule in either of the two epochs that use it, including those with
 compromised ML-DSA-44 keys. Their combined weight must be strictly less than
-20% of that record's admitted stake. The adversary may forge Ed25519 and
-BLS signatures.
+20% of that record's admitted stake. The adversary may forge BLS signatures.
+The proof also tolerates Ed25519 forgery if stake changes and key rotations
+are already secured by a scheme the adversary cannot forge.
 
 **Proof.** Start with the common record for the activation epoch. Given a
 common record for `E`, two direct post-quantum proofs in `E` each cover at
