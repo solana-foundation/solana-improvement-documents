@@ -227,10 +227,10 @@ Fields are packed with no padding.
 | 2 | 2 | `shred_version` | `u16` (le) | Voter's shred version |
 | 4 | 8 | `slot` | `u64` (le) | Slot of the block being finalized |
 | 12 | 32 | `block_id` | `[u8; 32]` | Double Merkle root of the block |
-| 44 | 32 | `vote_account` | `[u8; 32]` | Voter's vote account address |
-| 76 | | `signature_chunk` | `[u8]` | Signature bytes for `chunk_index` |
+| 44 | | `signature_chunk` | `[u8]` | Signature bytes for `chunk_index` |
 
-Each `chunk_index` MUST correspond an exact number of bytes in `signature_chunk`:
+Each `signature_chunk` MUST contain the following byte range of the signature
+for its `chunk_index`:
 
 | `chunk_index` | `signature_chunk` |
 |---|---|
@@ -238,9 +238,16 @@ Each `chunk_index` MUST correspond an exact number of bytes in `signature_chunk`
 | 1 | `[1080, 2160)` |
 | 2 | `[2160, 2420)` |
 
-Receivers MUST drop a chunk that is not exactly 76 bytes plus its signature
-bytes, or whose `shred_version` differs from their own. Chunks are
-reassembled by `slot`, `block_id`, and `vote_account`.
+Receivers MUST drop a chunk whose length differs from the 44-byte header
+plus the specified signature bytes, or whose `shred_version` differs from
+their own.
+
+For each chunk, receivers MUST resolve the QUIC peer's validator identity
+to a vote account using the Alpenglow rank map for the epoch of `slot`.
+Receivers MUST drop the chunk if the identity is absent from the map.
+They reassemble chunks by `slot`, `block_id`, and the
+resolved vote account, then verify the signature against that account's
+ML-DSA-44 public key for the same epoch.
 
 #### Signature
 
@@ -454,6 +461,11 @@ Check that clients agree on registration authorization, VAT eligibility,
 the epoch in which a key takes effect, and the stake weight and public key
 used for each vote. Exercise both paths to direct Alpenglow finalization
 and verify that votes are only cast after replay.
+
+Verify that receivers use the vote's epoch to resolve the QUIC peer identity,
+even when chunks arrive in the next epoch. Check that receivers drop chunks
+from identities absent from that epoch's rank map and never combine chunks
+from different vote accounts for the same slot and block ID.
 
 Check the exact PDA bytes after registration and key rotation with each
 supported transaction format. For v2, use an ML-DSA-44 signer whose key
