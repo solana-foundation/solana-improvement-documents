@@ -11,7 +11,7 @@ created: 2026-10-16
 feature:
   - Enable attaching an ML-DSA-44 public key to a vote account
     <feature-key>
-  - Require an ML-DSA-44 public key for VAT eligibility
+  - Require a unique ML-DSA-44 public key for VAT eligibility
     <feature-key>
   - Enable post-quantum finalization votes
     <feature-key>
@@ -82,26 +82,43 @@ These properties are left for a future proposal.
 
 The new `VoteInstruction::RegisterMlDsa44Pubkey` instruction lets the
 authorized withdrawer register or replace the vote account's ML-DSA-44
-public key. The Vote Program stores the key in a separate account at a
-program-derived address (PDA).
+public key. The Vote Program verifies a proof of possession of the new
+signing key before storing the public key at a program-derived address (PDA).
 
 #### Instruction data
 
 The proposed discriminant is `21u32`, following `UpdateLocation` at index
-`20` in [SIMD-0674]. The instruction encodes a fixed-size byte array
-immediately after the four-byte discriminant.
+`20` in [SIMD-0674]. The public key and proof are fixed-size byte arrays
+with no length prefixes or padding.
 
 | Offset | Bytes | Field | Encoding |
 |---|---|---|---|
 | 0 | 4 | `discriminant` | Little-endian `u32`, hex `15 00 00 00` |
 | 4 | 1,312 | `public_key` | `[u8; 1312]` as encoded by [FIPS 204] |
+| 1,316 | 2,420 | `proof_of_possession` | `[u8; 2420]` ML-DSA-44 signature |
 
-The encoded instruction is 1,316 bytes. The key has no length prefix.
+The encoded instruction is 3,736 bytes.
 When the registration feature is active, the Vote Program must allow
-decoding 1,316 bytes for this variant, exceeding the 1,232-byte limit
+decoding 3,736 bytes for this variant, exceeding the 1,232-byte limit
 described in [SIMD-0648]. Short input or an inactive feature returns
 `InvalidInstructionData`. As with other vote instructions, the decoder
 ignores trailing bytes.
+
+#### Proof of possession
+
+For both registration and rotation, the holder of the proposed finalization
+key signs the following message using pure ML-DSA-44 ([FIPS 204]):
+
+```text
+context = "ALPENGLOW_PQ_POP"
+message = vote_account_pubkey || ml_dsa_44_pubkey
+proof_of_possession = ML-DSA-44.Sign(private_key, message, context)
+```
+
+The context is the 16 ASCII bytes shown above. The message is the raw
+32-byte address of account 0 followed by the 1,312 bytes of `public_key`
+from the instruction, for a total of 1,344 bytes. The proof is required
+even when the same ML-DSA-44 key signs the transaction.
 
 #### Instruction accounts
 
@@ -119,6 +136,7 @@ indices 2 and 3 reference the same account.
 #### Registration PDA account data
 
 The Vote Program owns the registration PDA. Its data is exactly 1,316 bytes.
+The Vote Program does not store the proof in the PDA.
 The account discriminant `PQF1` identifies the first post-quantum finalization
 key format, which stores an ML-DSA-44 public key.
 
@@ -142,18 +160,19 @@ The instruction discriminant `21u32` selects the registration operation.
 3. The client may use a v1 transaction ([SIMD-0385]), a v2 transaction with
    typed signers ([SIMD-0759]), or any future transaction format that can
    carry the full registration instruction and preserve the required account
-   privileges. The client supplies the finalization public key in the
-   instruction data. The authorized withdrawer and any separate funding
-   account sign the transaction, and the client submits it.
-
-   In v2, a 3,734-byte ML-DSA-44 typed signature and the 1,316-byte
-   instruction together exceed the 4,096-byte transaction limit. Using an
-   ML-DSA-44 signer in v2 requires the larger limit proposed in [SIMD-0742].
+   privileges. The client includes the finalization public key and its
+   proof of possession in the instruction data. The authorized withdrawer
+   and any separate funding account sign the transaction, and the client
+   submits it.
 4. The Vote Program checks that it owns account 0, decodes the instruction,
    and verifies that the vote account is initialized with `VoteStateV5` or
    a compatible later version. It checks that account 2 matches the stored
    `authorized_withdrawer` and that indices 2 and 3 have signer privileges.
-5. The Vote Program derives the PDA from account 0 and rejects a mismatch
+5. The Vote Program reconstructs the proof message from account 0 and
+   `public_key`. It must verify `proof_of_possession` under `public_key`
+   with the context `ALPENGLOW_PQ_POP`. If verification fails, it returns
+   `InvalidArgument` before funding, creating, or modifying the PDA.
+6. The Vote Program derives the PDA from account 0 and rejects a mismatch
    at index 1. For a new registration, it accepts an empty, System-owned
    account, including a prefunded PDA. It invokes the System Program to
    transfer any rent shortfall from account 3, allocate 1,316 bytes, and
@@ -161,21 +180,41 @@ The instruction discriminant `21u32` selects the registration operation.
    canonical bump. For an existing registration, it checks Vote Program
    ownership, the exact 1,316-byte length, and the `PQF1` discriminant.
    A failed check aborts the update with the existing data intact.
-6. The Vote Program writes `PQF1` at offset 0 and the public key at offset 4.
+7. The Vote Program writes `PQF1` at offset 0 and the public key at offset 4.
    Repeating the instruction with the same key is idempotent.
-7. The value takes effect at the same cadence as existing leader schedule or
+8. The value takes effect at the same cadence as existing leader schedule or
    vote account fields. A value set during epoch E is read at the start of epoch
    E + 1 for use in epoch E + 2.
+
+#### Registration transaction sizes
+
+These estimates assume one registration instruction and include limits
+for compute units and loaded account data. The authorized withdrawer or
+a separate Ed25519 signer pays both fees and rent. All sizes are in bytes.
+
+| Format | Withdrawer | Signature bytes | Withdrawer pays | Separate payer |
+|---|---|---:|---:|---:|
+| v1 | Ed25519 | 64 | 4,019 | 4,115 |
+| v2 | Ed25519 | 65 | 4,020 | 4,117 |
+| v2 | ML-DSA-44 | 3,734 | 7,689 | 7,786 |
+
+Only the single-signer Ed25519 transactions fit within 4,096 bytes. All
+six cases fit within the 8,192-byte limit proposed in [SIMD-0742], which
+[SIMD-0759] also applies to v2.
+
+When the withdrawer pays, the message occupies 3,955 bytes in both formats.
+A separate payer adds a 32-byte address and a 64-byte v1 or 65-byte v2
+signature. An optional priority fee adds 8 bytes to any of these totals.
 
 [SIMD-0385]: ./0385-transaction-v1.md
 [SIMD-0648]: ./0648-loaderv3-unbounded-instruction-data.md
 [SIMD-0674]: https://github.com/solana-foundation/solana-improvement-documents/pull/674
 [SIMD-0742]: ./0742-increase-txv1-size-limit.md
 
-### Requiring a key for VAT eligibility
+### Requiring a unique key for VAT eligibility
 
 Once the admission feature flag is active, VAT selection requires a valid
-ML-DSA-44 registration.
+registration with a unique ML-DSA-44 public key.
 
 At the boundary into epoch `E`, when constructing the admitted set for epoch
 `E + 1`:
@@ -184,8 +223,12 @@ At the boundary into epoch `E`, when constructing the admitted set for epoch
   PDA is owned by the Vote Program, has exactly 1,316 bytes of data, and
   starts with `PQF1`. They read the ML-DSA-44 key at offset 4.
 - Validators must apply all existing eligibility filters.
-- Validators then rank the eligible validators and follow the VAT procedure
-  outlined in [SIMD-0357].
+- Before ranking by stake, validators must count how many remaining vote
+  accounts register each distinct 1,312-byte ML-DSA-44 public key. If two
+  or more accounts share a key, validators must exclude **all** of those
+  accounts, regardless of stake.
+- Validators then rank the remaining accounts by stake and follow the VAT
+  procedure outlined in [SIMD-0357].
 
 ### Activation order
 
@@ -368,8 +411,8 @@ slots give at most one block per slot.
 
 | Component | Impact |
 |---|---|
-| Vote Program | Adds key registration and program-derived key storage. |
-| VAT selection | Checks registrations and records keys and stake weights. |
+| Vote Program | Verifies proofs of possession and stores keys in PDAs. |
+| VAT selection | Checks key uniqueness and records keys and stake weights. |
 | Consensus and networking | Signs, broadcasts, and verifies votes. |
 | Restart handling | Restores signing history and verified epoch progress. |
 | RPC and Geyser | May expose the last verified result. |
@@ -411,6 +454,12 @@ slot - roughly 2,420-byte ML-DSA-44 signature plus message metadata and
 transport overhead.
 
 ## Security Considerations
+
+Binding the proof of possession to the vote account address prevents a
+second account from copying a public key and its proof to disqualify the
+original account from VAT admission. A key holder can still produce valid
+proofs for multiple accounts. The VAT uniqueness check prevents a single
+finalization signature from counting for multiple accounts in an epoch.
 
 The signer must use secure key generation and storage and a reviewed
 implementation of FIPS 204. Signing instances for the same validator,
@@ -457,6 +506,15 @@ cast no post-quantum votes and clients report no post-quantum finality in
 `E` or `E + 1`. Check that the admitted sets for `E + 2` and `E + 3` both
 exclude unregistered vote accounts.
 
+Give two otherwise eligible vote accounts distinct validator identities
+and BLS keys but the same ML-DSA-44 public key. Generate a separate valid
+proof for each vote account. Before VAT enforcement, verify that one ranks
+above the stake cutoff and the other below it. After activation, verify
+that VAT excludes both accounts before ranking and that the next eligible
+account fills the open slot.
+After one account rotates to a unique key, verify that both return to
+normal stake ranking when the new key takes effect.
+
 Check that clients agree on registration authorization, VAT eligibility,
 the epoch in which a key takes effect, and the stake weight and public key
 used for each vote. Exercise both paths to direct Alpenglow finalization
@@ -471,6 +529,11 @@ Check the exact PDA bytes after registration and key rotation with each
 supported transaction format. For v2, use an ML-DSA-44 signer whose key
 differs from the finalization key and verify that the PDA stores the key
 from the instruction data.
+
+Test registration and rotation with a missing or truncated proof, a
+corrupted signature, and proofs for a different vote account, public key,
+or signing context. Verify that each attempt fails without creating or
+changing the PDA. A valid transaction signature alone must never suffice.
 
 Verify that an unknown discriminant or an incorrect data length causes both
 the update and the VAT eligibility check to fail.
