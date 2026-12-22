@@ -34,12 +34,15 @@ verifiers stop reporting post-quantum finality for subsequent epochs.
   participating validator set is selected for each epoch.
 - **[SIMD-0701] Vote Account v5** defines the vote-account state required for
   key registration.
+- **[SIMD-0759] Typed Transaction Signers** lets the authorized withdrawer
+  register or replace the ML-DSA-44 public key using a v2 transaction.
 - **[FIPS 204] Module-Lattice-Based Digital Signature Standard** defines
   ML-DSA-44 key generation, signing, and verification.
 
 [SIMD-0326]: ./0326-alpenglow.md
 [SIMD-0357]: ./0357-alpenglow_validator_admission_ticket.md
 [SIMD-0701]: ./0701-vote-account-v5.md
+[SIMD-0759]: https://github.com/solana-foundation/solana-improvement-documents/pull/759
 [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
 
 ## Motivation
@@ -136,10 +139,16 @@ The instruction discriminant `21u32` selects the registration operation.
    the ordered seeds `[vote_account_address, b"pq_finalization_vote_pubkey"]`.
    The first seed is the vote account's 32-byte address. The second
    identifies the public key used to verify post-quantum finalization votes.
-3. The client builds a v1 transaction ([SIMD-0385]) to fit the full
-   instruction. The authorized withdrawer signs with its Ed25519 key.
-   A separate funding account, if used, also signs. The client submits
-   the signed transaction.
+3. The client may use a v1 transaction ([SIMD-0385]), a v2 transaction with
+   typed signers ([SIMD-0759]), or any future transaction format that can
+   carry the full registration instruction and preserve the required account
+   privileges. The client supplies the finalization public key in the
+   instruction data. The authorized withdrawer and any separate funding
+   account sign the transaction, and the client submits it.
+
+   In v2, a 3,734-byte ML-DSA-44 typed signature and the 1,316-byte
+   instruction together exceed the 4,096-byte transaction limit. Using an
+   ML-DSA-44 signer in v2 requires the larger limit proposed in [SIMD-0742].
 4. The Vote Program checks that it owns account 0, decodes the instruction,
    and verifies that the vote account is initialized with `VoteStateV5` or
    a compatible later version. It checks that account 2 matches the stored
@@ -161,6 +170,7 @@ The instruction discriminant `21u32` selects the registration operation.
 [SIMD-0385]: ./0385-transaction-v1.md
 [SIMD-0648]: ./0648-loaderv3-unbounded-instruction-data.md
 [SIMD-0674]: https://github.com/solana-foundation/solana-improvement-documents/pull/674
+[SIMD-0742]: ./0742-increase-txv1-size-limit.md
 
 ### Requiring a key for VAT eligibility
 
@@ -390,12 +400,13 @@ including failover instances, must share or recover the same durable
 signing record. Verifiers should bound the resources spent on malformed or
 duplicate messages.
 
-Registration and rotation rely on Ed25519 authorization. The initial
-trusted keys must be registered before Ed25519 becomes forgeable.
+The authorized withdrawer controls registration and rotation. If it uses
+Ed25519, it must register the initial trusted key before Ed25519 becomes
+forgeable. Registering a finalization key does not change the withdrawer.
 Unauthorized key replacements count toward the Byzantine stake bound.
 Verifiers rely on honest signers to preserve voting history across
-rotations. Future proposals will address post-quantum authorization for
-vote and stake accounts.
+rotations. Migrating existing vote and stake accounts to post-quantum
+authorities is outside the scope of this proposal.
 
 Post-quantum finality only attests to agreement on a chain.
 Applications still depend on the signature schemes used to authorize
@@ -428,6 +439,10 @@ which a key takes effect, and the stake weight and public key used for each
 vote. Exercise both paths to direct Alpenglow finalization and verify that
 votes are only cast after replay.
 
-Check the exact PDA bytes after registration and key rotation. Verify that
-an unknown discriminant or an incorrect data length causes both the update
-and the VAT eligibility check to fail.
+Check the exact PDA bytes after registration and key rotation with each
+supported transaction format. For v2, use an ML-DSA-44 signer whose key
+differs from the finalization key and verify that the PDA stores the key
+from the instruction data.
+
+Verify that an unknown discriminant or an incorrect data length causes both
+the update and the VAT eligibility check to fail.
