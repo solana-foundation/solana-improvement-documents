@@ -187,6 +187,17 @@ At the boundary into epoch `E`, when constructing the admitted set for epoch
 - Validators then rank the eligible validators and follow the VAT procedure
   outlined in [SIMD-0357].
 
+### Activation order
+
+Key registration must activate before the ML-DSA-44 requirement for VAT
+eligibility. The post-quantum finalization vote feature must activate at
+least two epochs after the VAT requirement activates.
+
+If the VAT requirement activates at the start of epoch `E`, voting may
+begin no earlier than the start of epoch `E + 2`. This delay ensures that
+VAT selection has applied the key requirement to both admitted sets used
+to verify a proof in `E + 2`: the set for `E + 2` and the set for `E + 3`.
+
 ### Casting a post-quantum finalization vote
 
 Once the vote feature flag is active, an admitted validator must broadcast a
@@ -427,17 +438,22 @@ this path and require another migration.
 
 Registration and enforcing the VAT admission rule are not backwards compatible.
 
-Activating post-quantum voting is backwards compatible.
-This change is feature gated purely for ordering, we should not start reporting
-post-quantum finalizations until enough stake has registered and updated.
+Activating post-quantum voting is backwards compatible. The separate voting
+feature gate allows the [two-epoch delay](#activation-order) after VAT
+enforcement begins.
 
 ## Conformance
 
-Run a community cluster through the three feature activations. Check that
-clients agree on registration authorization, VAT eligibility, the epoch in
-which a key takes effect, and the stake weight and public key used for each
-vote. Exercise both paths to direct Alpenglow finalization and verify that
-votes are only cast after replay.
+Run a community cluster through all three feature activations. Activate the
+VAT key requirement in epoch `E` and voting in `E + 2`. Verify that validators
+cast no post-quantum votes and clients report no post-quantum finality in
+`E` or `E + 1`. Check that the admitted sets for `E + 2` and `E + 3` both
+exclude unregistered vote accounts.
+
+Check that clients agree on registration authorization, VAT eligibility,
+the epoch in which a key takes effect, and the stake weight and public key
+used for each vote. Exercise both paths to direct Alpenglow finalization
+and verify that votes are only cast after replay.
 
 Check the exact PDA bytes after registration and key rotation with each
 supported transaction format. For v2, use an ML-DSA-44 signer whose key
