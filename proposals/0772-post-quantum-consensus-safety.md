@@ -32,8 +32,6 @@ verifiers stop reporting post-quantum finality for subsequent epochs.
   used by the additional voting rule.
 - **[SIMD-0357] Alpenglow Validator Admission Ticket** defines how the
   participating validator set is selected for each epoch.
-- **[SIMD-0701] Vote Account v5** defines the vote-account state required for
-  key registration.
 - **[SIMD-0759] Typed Transaction Signers** lets the authorized withdrawer
   register or replace the ML-DSA-44 public key using a v2 transaction.
 - **[FIPS 204] Module-Lattice-Based Digital Signature Standard** defines
@@ -41,7 +39,6 @@ verifiers stop reporting post-quantum finality for subsequent epochs.
 
 [SIMD-0326]: ./0326-alpenglow.md
 [SIMD-0357]: ./0357-alpenglow_validator_admission_ticket.md
-[SIMD-0701]: ./0701-vote-account-v5.md
 [SIMD-0759]: https://github.com/solana-foundation/solana-improvement-documents/pull/759
 [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
 
@@ -165,9 +162,10 @@ The instruction discriminant `21u32` selects the registration operation.
    and any separate funding account sign the transaction, and the client
    submits it.
 4. The Vote Program checks that it owns account 0, decodes the instruction,
-   and verifies that the vote account is initialized with `VoteStateV5` or
-   a compatible later version. It checks that account 2 matches the stored
-   `authorized_withdrawer` and that indices 2 and 3 have signer privileges.
+   and verifies that the vote account is initialized with `VoteStateV4`
+   ([SIMD-0185]) or a compatible later version. It checks that account 2
+   matches the stored `authorized_withdrawer` and that indices 2 and 3 have
+   signer privileges. Registration leaves the vote account unchanged.
 5. The Vote Program reconstructs the proof message from account 0 and
    `public_key`. It must verify `proof_of_possession` under `public_key`
    with the context `ALPENGLOW_PQ_POP`. If verification fails, it returns
@@ -206,6 +204,7 @@ When the withdrawer pays, the message occupies 3,955 bytes in both formats.
 A separate payer adds a 32-byte address and a 64-byte v1 or 65-byte v2
 signature. An optional priority fee adds 8 bytes to any of these totals.
 
+[SIMD-0185]: ./0185-vote-account-v4.md
 [SIMD-0385]: ./0385-transaction-v1.md
 [SIMD-0648]: ./0648-loaderv3-unbounded-instruction-data.md
 [SIMD-0674]: https://github.com/solana-foundation/solana-improvement-documents/pull/674
@@ -431,7 +430,7 @@ slots give at most one block per slot.
 - **Sign every Alpenglow vote with ML-DSA-44.** This would cover earlier
   voting stages but adds larger signatures and overhead to each of those
   messages. Additionally a future proposal for Quantumglow will use hash based
-  signatures to avoid the overhead while retianing post-quantum security and
+  signatures to avoid the overhead while retaining post-quantum security and
   liveness.
 - **Put post-quantum votes on chain.** This would give verifiers a durable
   source for votes but add transaction bandwidth, execution, and
@@ -524,6 +523,10 @@ Verify that receivers use the vote's epoch to resolve the QUIC peer identity,
 even when chunks arrive in the next epoch. Check that receivers drop chunks
 from identities absent from that epoch's rank map and never combine chunks
 from different vote accounts for the same slot and block ID.
+
+Verify that registration and rotation succeed on an initialized
+`VoteStateV4` account and each supported later version without modifying
+the vote account. Reject uninitialized accounts and versions before v4.
 
 Check the exact PDA bytes after registration and key rotation with each
 supported transaction format. For v2, use an ML-DSA-44 signer whose key
