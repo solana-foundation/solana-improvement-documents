@@ -5,9 +5,10 @@ authors:
   - Hanako Mumei (Anza)
 category: Standard
 type: Core
-status: Review
+status: Withdrawn
 created: 2026-08-18
 feature: (fill in with feature key and github tracking issues once accepted)
+superseded-by: SIMD-0741
 ---
 
 ## Summary
