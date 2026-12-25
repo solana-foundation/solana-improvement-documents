@@ -5,7 +5,7 @@ authors:
   - Alexander Meißner (Anza)
 category: Standard
 type: Core
-status: Idea
+status: Activated
 created: 2026-03-17
 feature: TBD
 supersedes: 0161
