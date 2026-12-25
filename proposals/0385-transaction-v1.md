@@ -161,6 +161,9 @@ consists of three fields with no padding:
 
 There is also no padding between each 4-byte element.
 
+The transaction fails sanitization if any `ProgramAccountIndex` is zero (the
+fee payer) or is greater than or equal to `NumAddresses`.
+
 #### InstructionPayloads
 
 `InstructionPayloads` is a concatenation of byte arrays. For each of the
@@ -225,6 +228,9 @@ Initially supported fields and assigned bits:
 - [2] - compute-unit-limit. 4 byte LE u32.
 - [3] - requested loaded accounts data size limit. 4 byte LE u32.
 - [4] - requested heap size. 4 byte LE u32.
+
+Bits 5 through 31 are not assigned to any field and MUST be zero. A
+transaction with any of them set fails sanitization.
 
 For 2 bit fields, such as priority-fee, both bits MUST be set. If only one of 
 the bits is set, the transaction is invalid and cannot be included in blocks.
