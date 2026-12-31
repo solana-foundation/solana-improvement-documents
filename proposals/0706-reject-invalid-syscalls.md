@@ -39,7 +39,8 @@ This proposal is related to the following previously accepted proposal:
 
 sBPFv3 (or later) programs containing a call instruction to `sol_alloc_free_`
 (i.e. `CALL_IMM 0x83F00E8F`) or an unknown syscall MUST be rejected the same way
-as any other invalid program upon deployment or upgrade.
+as any other invalid program upon deployment or upgrade. `ExtendProgram` and
+core program migrations remain unaffected.
 
 Any preexisting programs that invoke the `sol_alloc_free_` syscall now have to
 pay an additional `syscall_base_cost` CUs for each invocation of this syscall
